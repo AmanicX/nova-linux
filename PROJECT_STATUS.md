@@ -1,0 +1,87 @@
+# Foundation handover
+
+**Current:** Phases 1 (boot) and 2 (basic compositor) are **Tested**. Phase 3 is in progress: shared opening motion passes compositor tests, and the motion-enabled desktop ISO passed two independent graphical boots. No production desktop release or installer. See `ROADMAP.md` for acceptance gates.
+
+| Component | Local result |
+|---|---|
+| Rust workspace | Workspace rustfmt, all-feature Clippy (`--all-targets -- -D warnings`) and 12 unit tests passed with Arch Rust 1.100.1: five compositor/input/resize tests and seven shared spring tests. An optimized DRM compositor build is about 8.8 MiB. |
+| Nested compositor | Native-host smoke and private-X input tests passed, including output/seat advertisement, configure ordering, shm frames, keyboard focus, client-initiated move/resize, stale serial rejection, actual framebuffer pixels and zero extra submissions in a 500 ms idle window. |
+| Boot probe | `scripts/build-probe-iso /usr/lib/modules/7.3.9-arch1-1/vmlinuz` produced `build/nova-uefi-probe.iso` (SHA-256 `172a995b4e3ad3aeb613cacf8f5ad50717c25817ccc16920945411de8852a8b6`, for this local build only). xorriso reported UEFI El Torito; initramfs inspection found `/init` and character device `/dev/console` 5:1. |
+| Firmware/guest | `scripts/test-probe-vm` reached `NOVA_BOOT_OK uefi` under QEMU 11.2.0, q35/TCG, 512 MiB, no disk or NIC, with both combined OVMF and split CODE + private VARS. Guest verified PID 1, read the kernel release from procfs and checked EFI sysfs. |
+| General live image | `build/live-build.CsVsSnjA/nova-live.iso` passed two UEFI/KVM boots with real login, services and guest DHCP/DNS. See checksums/log paths below. A separate firstboot-broken initial artifact is retained as failure evidence, not a usable release. |
+| CI | Workflows defined; no remote CI execution claimed. |
+
+**Environment:** QEMU was not host-installed. The local VM test used packages extracted into `/tmp/opencode/nova-vm-tools/root` after SHA-256 verification against local pacman sync metadata. This directory is ephemeral and is not a source dependency. No host package, bootloader or disk configuration was changed.
+
+Current tooling is recreated under `build/test-tools/root`; use the PATH, library, firmware-data and module-directory exports from `scripts/prepare-test-tools`. `/tmp/opencode` was cleared by a restart. `cargo audit` and `cargo deny` are not installed; advisory/license auditing remains outstanding, not silently passed.
+
+**Changed paths:** workspace `Cargo.toml`, `Cargo.lock`, `crates/nova-compositor/`; `distro/probe/init.rs`; build, profile and test commands in `scripts/`; `tests/xdg-frame.c`; `.github/workflows/check.yml`; root project documentation, `docs/`, `LICENSE`, `licenses/Smithay-MIT.txt` and `.gitignore`. Generated artifacts live under ignored `build/` and `target/`.
+
+**Decisions:** Arch bootstrap; production host independent of foreign runtimes; Smithay with a nested backend first; one future motion engine for every layout. Read `ARCHITECTURE.md` before extending ownership boundaries.
+
+## Continuation: live build and input bring-up
+
+* Implemented `scripts/build-live-vm`, `distro/live/build-in-guest` and a 189-package `distro/live/inputs.lock`. Built an 889 MiB live-console ISO in a networkless KVM guest; guest pacman verified detached signatures. Initial artifact: `build/live-build.YIPkFOaK/nova-live.iso`, SHA-256 `e66ead49456fd7b1f4816591745bab60a2a885cfc24d0a2819392e598626b043`. This **initial image is faulty**: interactive firstboot waits for timezone selection. Corrected profile adds UTC/keymap, live-only firstboot condition, and prevents GPT auto-discovery of unrelated disks. Corrected build/testing in progress; do not mark Phase 1 passed from the initial ISO.
+* Implemented native output advertisement, keyboard/pointer seat, input hit testing, focus/stacking, host-focus-loss cleanup, and client-serial-authorized xdg move/resize. Resize origin follows the buffer size actually committed by the client. `scripts/test-input` uses Xvfb exclusively: two clients each verified keyboard `A`, dragging, 96×96 → 144×128 resize, and the resulting framebuffer pixel at the enlarged window edge. It does not inject input into the user's desktop.
+* Implemented output damage tracking, paced dirty frames and frame-submission tracing. Both nested integration modes observed zero extra submissions over a 500 ms idle window. This is a short automated idle check, not a latency/battery benchmark.
+* Workspace Clippy with warnings denied, native-host smoke and private-X input test passed after these changes. One Rust resize constraint/anchor unit test passed. Remote CI remains unrun.
+* Added `scripts/prepare-test-tools` to recreate extracted VM/X test tools under persistent ignored `build/test-tools`, with package hash/signature checks. Prior `/tmp/opencode` tools disappeared on reboot, which blocked the first resumption attempt.
+* Next independent work: an optional DRM/libseat/software-renderer bring-up backend. It must not be launched against host hardware during development. Code under construction is not a verified backend.
+
+**Next:** rerun the corrected live image's two actual UEFI boots, validate account/getty/services/DHCP/DNS and record logs; then run compositor clients on an output owned by Nova inside the guest. Read `TODO.md` and `KNOWN_ISSUES.md` before claiming phase completion.
+
+## Corrected live image acceptance: passed
+
+`build/live-build.CsVsSnjA/nova-live.iso`, SHA-256 `cd494e67ba5794e75c054df17810296687f0a15d71126ed8be3400366be95917`, built with `scripts/build-live-vm` from the signer-verified Arch 2026.12.01 ISO and committed `distro/live/inputs.lock`. Both `scripts/test-live-vm` boots passed under OVMF, q35/KVM, 2 GiB and a guest user-mode NAT NIC, **without a guest hard disk**:
+
+* Logs: `build/live-test.8yfbiyf5/boot-1.log` and `boot-2.log`.
+* Boot IDs: `6f528282-8470-440b-8566-903125b27cb9` and `0d54f382-2ad1-40d8-9668-9e7db3718d9b`.
+* Guest proved UEFI sysfs, systemd PID 1, active NetworkManager, a DHCP lease from `10.0.2.2`, address `10.0.2.15/24`, DNS resolution of `archlinux.org`, locked root password, active tty1 `nova` session UID 1000, `is-system-running=running` and zero failed units.
+* The test service was injected through VM firmware credentials, not included in the image. Its assertion failure path powers off with diagnostic output and no success marker.
+* No telemetry, compositor, Store, installer or compatibility subsystem is claimed by this console milestone.
+
+Continuation test discovery: the input test exposed a stale mapped-window entry between consecutive clients. `toplevel_destroyed` now unmaps immediately and clears focus/grab state, rather than waiting for the next rendered frame. The private-X input test passed again with both clients after that fix.
+
+## Direct output bring-up
+
+`cargo build --locked --features drm` and all-feature Clippy succeeded. `scripts/test-drm-vm` initially passed two native-client frame lifecycles on the guest's virtio-vga DRM output as UID 1000 (`build/drm-test.884msj6w/serial.log`). This used the software fallback, not nested rendering and not GPU acceleration. Binaries/runtime data were on an auxiliary test ISO, separate from the live-console OS.
+
+The extended QMP input test is still being debugged: filtering the journal by the service name missed output after PAM moved processes into a session scope. The harness now streams a root-opened diagnostic log and retains all inputs/logs. Earlier optional-QEMU-module and executable-loader-mode failures were test harness issues and are fixed; their failed runs do not constitute output verification.
+
+Most recent local Rust checks: all-feature Clippy and the resize constraint/anchor unit test passed. Private-X test passed after adding stale move-serial rejection checks. Current first-party source also registers a seat-local Wayland data-device protocol; no cross-host clipboard integration or complete file drag/drop implementation is claimed.
+
+## Native input and scanout acceptance: passed
+
+`scripts/test-drm-vm` passed the extended QMP test in `build/drm-test.e_lyxlpg/`. The guest ran Nova on its own virtio-vga output as UID 1000. Explicit virtio mouse/keyboard devices avoid the test setup's unreliable PS/2 input path. Libinput reported those actual devices; the client verified keyboard A, client-authorized dragging, resize configure/ack/new-buffer presentation and release.
+
+`resized.ppm` is a 1280×800 QEMU scanout screenshot. It contained **19,702 pixels** matching the client's fill, greater than its original 96² area, confirming that the enlarged raster reached scanout. Serial log ends in `NOVA_INPUT_CHECK_OK`, `NOVA_DRM_CLIENT_OK` and `NOVA_DRM_OK`. No host input was injected. This does not certify physical input hardware, hotplug, VRR, latency or accelerated rendering.
+
+## Integrated desktop-image work and motion math
+
+* Optional `prepare-live-profile --desktop BINARY` embeds the compositor and starts it with the real Foot terminal from the unprivileged live tty1 session. A 210-package desktop input lock and `scripts/fetch-live-inputs` keep input retrieval separate from host installation. The native console profile remains separately buildable.
+* Initial integrated image `build/live-build.BjkA4tzI/nova-live.iso` failed its terminal check: mkarchiso copied the custom binary as 0644. The guest remained in its recovery console. Explicit `file_permissions` plus a generator regression assertion fix that packaging error. Startup now logs to the live user's `.local/state/nova-session.log`. Rebuild and two-terminal-boot tests are in progress; do not recommend that initial image as a working graphical release.
+* Added standalone, dependency-free `nova-motion` analytical scalar springs for underdamped, critical and overdamped regimes. Seven tests cover refresh-rate-independent sampling, position/velocity-continuous retargeting, derivative correctness, convergence, input validation, disabled-motion snapping and finite samples across extreme parameters/long pauses. **No window animation has been wired into the compositor yet.** This is the shared math core, not a claim of finished motion/effects.
+* A fifth compositor unit test now verifies releasing held keys/buttons/modifiers on focus loss. Native code also gates input while its seat is inactive and requests VT switches through libseat; full VT handoff testing remains open.
+
+Further local regression checks passed: a client abruptly disconnects after presenting, two later clients still render, and a smoke client unmaps/remaps the same xdg toplevel with a new buffer. Added the required `wl_surface.leave` listener to the test fixture after that new case exposed a test-client abort.
+
+The first binary-permission-corrected integrated ISO is `build/live-build.FvTnUWow/nova-live.iso` (SHA-256 `c7499fb1f0f10605f1c19dbda4b0e785cbb10577075d624dd43a7e2840e4887b`). Boot 1 passed actual QMP typing into Foot and a `nova`-owned output file, with boot ID `baea6ff3-8df7-4149-8dfb-d86e31d25177`. Boot 2 missed the proof: process existence was insufficient as a window-readiness signal. This image has **not** passed the full two-desktop-boot gate. Latest code waits for a non-identifying map marker and focuses the first window, instead of typing blindly during startup. Logs for that failed repeat run: `build/live-test.f72py9gw`.
+
+Background work at the time of this note: a rebuild/two-desktop-boot run, and local `cargo-audit` installation under `build/security-tools` followed by an advisory scan. New builder provenance exports were added after that rebuild began and still need their own run. Read completion notifications or retained logs before updating these claims.
+
+## Verified desktop baseline and shared opening motion
+
+* The first twice-tested graphical image is `build/live-build.xltZZXm1/nova-live.iso`, SHA-256 `04738a71472f8519f66d0fbdfce2a5c9b4b85cead6cdabc5bf3b606fd2d6aea2`. Both boots reached Nova/Foot and typed the user-owned proof file; see `build/tested-desktop.json` and `build/live-test._sf_3y6c/`. Earlier artifacts in this file retain failure evidence.
+* `crates/nova-compositor/src/window_motion.rs` now applies shared, monotonic spring offsets to both rendering and hit testing. Clicking during opening hands the current position to the interaction. Motion is skipped with `NOVA_REDUCED_MOTION=1`. There is one implementation across backends.
+* All 12 unit tests, all-feature Clippy, nested smoke with and without motion, private-X input, profile generation and `scripts/test-drm-vm` passed. Native guest trace `build/drm-test.sah7s7r2/serial.log` records intermediate offsets and settling to zero, followed by successful move/resize, keyboard input and screenshot-based scanout verification. This uses the software scanout fallback.
+* Exported actual earlier terminal/resize screenshots and the motion-test captures to `/home/apex/os-demos/`; VM scripts now accept `--screenshots` for continuing exports.
+* Cargo-audit completed with three unresolved transitive advisory warnings; see `docs/dependencies.md`.
+* The motion-enabled ISO built with guest provenance and passed both UEFI boots. Both boots ran a command typed into Foot as `nova`, verified the user-owned output and passed networking/system checks. `build/nova-desktop-dev.iso` now points to `build/live-build.h7HCh7qY/nova-live.iso`, SHA-256 `ef73f55099075d466c6d16d9ae7cc73667f7758245ee4ebd6f40df176371fd36`. Boot IDs `041c4231-257d-4ff9-ae62-0d62c59c8c2a` and `c119e9c1-92ec-4551-a0a2-27337beb1eff` and full logs are recorded in `build/tested-desktop.json`. PNG captures from both boots are in `/home/apex/os-demos/live-desktop-live-test.jhcajpuw/`.
+
+## Local cursor and minimize/restore
+
+* Located the user's theme at `~/Downloads/Compressed/ArcStarry-cursors.zip`. The private image builder accepts it through `NOVA_CURSOR_ARCHIVE`, validated and staged 111 Xcursor names, and selects the result as `NovaLocal` for the live session. It is not installed on the host or tracked in Git. The archive has no included redistribution license.
+* Native compositor now resolves named shapes, honors source hotspots, and uses cursor frame deadlines only for animated icons. Existing client-supplied surfaces and the fallback sprite still work. Rust tests cover malformed cursor dimensions/hotspots. The combined cursor/minimize ISO, `build/live-build.uMBoYEin/nova-live.iso` (SHA-256 `4e4f5d3a9523aea89c279fabbba6678c0eaa58f5bb51dd887350b5edda219c3f`), loaded ArcStarry and passed terminal input on two UEFI boots (`48f08571-475c-4e1a-8328-6e782b8b7a59` and `8deccd07-07b9-4911-b333-f0b82ab48d02`). `build/nova-desktop-dev.iso` points to this image. Actual live desktop captures are in `/home/apex/os-demos/live-desktop-live-test.e7omr2hl/`. All 13 Rust unit tests and all-feature Clippy passed.
+* Wayland clients can minimize. `Super+M` minimizes the focused window; `Super+Shift+M` restores the most recent minimized client. Rendering shares scale and translation across backends. A shell icon can later provide the destination; the current fallback is the lower output center. Focus leaves the hidden window and returns on restore.
+* QEMU DRM test `build/drm-test.9326erwy` passed keyboard/move/resize and verified zero window pixels after minimizing, then the same resized view and keyboard input after restoration. Screenshots were exported to `/home/apex/os-demos/native-motion-drm-test.9326erwy/`.
+* Repeated the native test with ArcStarry itself (`build/drm-test.iojfdd7j`) and verified the themed arrow in the guest framebuffer. `/home/apex/os-demos/03-arcstarry-cursor.png` is the actual restored-window scanout from that run. Private-X also passed the reduced-motion minimize/restore framebuffer assertions.

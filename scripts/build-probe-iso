@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Unprivileged x86_64 UEFI optical boot probe. No block devices or loop mounts.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kernel=${1:?usage: build-probe-iso /path/to/x86_64/vmlinuz}
+[[ -f $kernel && $(uname -m) == x86_64 ]] || exit 2
+mkdir -p "$root/build"
+work=$(mktemp -d "$root/build/probe.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+ram=$work/initramfs
+mkdir -p "$ram"/{dev,sys,proc} "$work/disc/boot"
+rustc --edition=2021 -C target-feature=+crt-static -C opt-level=s -C strip=symbols \
+    "$root/distro/probe/init.rs" -o "$ram/init"
+# Archive the initial console device as metadata, without creating a host device.
+(cd "$ram" && {
+    echo '#mtree'
+    find . -mindepth 1 -type d -printf '%p type=dir mode=0755 uid=0 gid=0\n'
+    find . -type f -printf '%p type=file mode=0755 uid=0 gid=0 contents=%p\n'
+    echo './dev/console type=char device=native,5,1 mode=0600 uid=0 gid=0'
+} | bsdtar --format newc -cf - @- | gzip -n > "$work/disc/boot/initrd.gz")
+cp "$kernel" "$work/disc/boot/vmlinuz"
+cat > "$work/grub.cfg" <<'GRUB'
+search --file --set=root /boot/nova-probe
+linux /boot/vmlinuz console=tty0 console=ttyS0,115200 rdinit=/init panic=0
+initrd /boot/initrd.gz
+boot
+GRUB
+touch "$work/disc/boot/nova-probe"
+grub-mkstandalone -O x86_64-efi --locales='' --fonts='' \
+    -o "$work/BOOTX64.EFI" "boot/grub/grub.cfg=$work/grub.cfg"
+esp=$work/disc/boot/efi.img
+truncate -s 32M "$esp"
+mkfs.fat "$esp" >/dev/null
+mmd -i "$esp" ::/EFI ::/EFI/BOOT
+mcopy -i "$esp" "$work/BOOTX64.EFI" ::/EFI/BOOT/
+xorriso -as mkisofs -quiet -V NOVA_PROBE -e boot/efi.img -no-emul-boot \
+    -o "$work/probe.iso" "$work/disc"
+mv "$work/probe.iso" "$root/build/nova-uefi-probe.iso"
+echo "$root/build/nova-uefi-probe.iso"

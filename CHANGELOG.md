@@ -1,0 +1,18 @@
+# Changelog
+
+## Unreleased — foundation bring-up
+
+* Added a locked Rust workspace and a Smithay/EGL nested compositor with an event-driven frame loop and an independent xdg/shm test client.
+* Added a rootless x86-64 UEFI probe ISO builder, a guest Rust PID 1 diagnostic and a diskless QEMU boot test for combined or split OVMF images.
+* Added an archiso live-console profile generator with a non-administrator account and NetworkManager. Kept privileged image assembly out of the host workflow.
+* Recorded architectural decisions, native design contract, security boundaries, release gates and handover; added local test entry points and CI definitions.
+* Built the locked systemd live-console ISO offline in a disposable VM and passed two actual UEFI boots with active tty1 UID 1000, locked root, DHCP/DNS and no failed units.
+* Added native output/seat advertisement, input focus, stacking, client-authorized move/resize, immediate destroy/unmap cleanup, damage tracking and paced frames. Private-X tests verify post-resize pixels and idle submissions.
+* Added an optional single-output DRM/libseat/Pixman fallback and software cursor. Guest tests passed native keyboard, dragging, resize and actual enlarged scanout pixels as UID 1000.
+* Added an optional integrated compositor/Foot image profile with recovery-console fallback, package-input lock and signed-input fetch helper. Caught and fixed Archiso's custom-binary permission stripping; corrected image acceptance is still running.
+* Added the `nova-motion` shared analytical spring core and seven tests. Renderer/window-transition integration remains unfinished.
+* Connected shared window-opening motion to nested GLES and native DRM/Pixman. Verified intermediate positions, settling, input after settling and reduced-motion suppression; idle redraw tests still pass.
+* Added PNG export of verified guest scanout captures and saved real Nova screenshots in `~/os-demos`.
+* Moved multi-OS app support after installation and kept the Store, File Manager and other native applications in the final application milestone.
+* Added a bounded local Xcursor import path, named raster cursors with hotspots, animated frame pacing and Wayland cursor-shape support on the native backend. The ArcStarry artwork is private build input.
+* Implemented Wayland minimize and keyboard restore, with shared spring transforms, immediate focus handoff, and VM scanout checks for the same window before hiding and after restoration.

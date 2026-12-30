@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+pid=
+cleanup() {
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+xml=$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
+wayland-scanner client-header "$xml" "$work/xdg-shell-client.h"
+wayland-scanner private-code "$xml" "$work/xdg-shell.c"
+flags=()
+libs=(-lwayland-client)
+if [[ ${NOVA_INPUT_TEST:-} == 1 ]]; then flags+=(-DNOVA_INPUT_TEST); libs+=(-lX11); fi
+cc -Wall -Werror "${flags[@]}" -I"$work" tests/xdg-frame.c "$work/xdg-shell.c" "${libs[@]}" -o "$work/client"
+cargo build --locked --bin nova-compositor
+# Keep the child's server socket out of the active desktop runtime directory.
+if [[ -n ${WAYLAND_DISPLAY:-} && $WAYLAND_DISPLAY != /* ]]; then
+    export WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+fi
+export XDG_RUNTIME_DIR=$work
+NOVA_TRACE_FRAMES=1 target/debug/nova-compositor > "$work/server.log" 2>"$work/frames.log" &
+pid=$!
+for ((i=0; i<200; i++)); do
+    grep -q '^WAYLAND_DISPLAY=' "$work/server.log" && break
+    kill -0 "$pid"
+    sleep .05
+done
+socket=$(sed -n 's/^WAYLAND_DISPLAY=//p' "$work/server.log")
+[[ -n $socket ]] || { echo 'Server did not publish a socket' >&2; exit 1; }
+if [[ ${NOVA_INPUT_TEST:-} == 1 ]]; then
+    NOVA_XID=$(xdotool search --onlyvisible --name 'Nova OS' | head -1)
+    export NOVA_XID
+fi
+NOVA_CRASH_AFTER_PRESENT=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"
+for attempt in 1 2; do NOVA_CHECK_OPENING=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"; done
+if [[ -v NOVA_REDUCED_MOTION ]]; then
+    if grep -q '^nova-opening offset=' "$work/frames.log"; then
+        echo 'Opening motion ran with reduced motion enabled' >&2
+        exit 1
+    fi
+else
+    grep -Eq '^nova-opening offset=[1-9][0-9]*$' "$work/frames.log"
+    grep -q '^nova-opening offset=0$' "$work/frames.log"
+fi
+sleep .2
+before=$(grep -c '^nova-present ' "$work/frames.log")
+sleep .5
+after=$(grep -c '^nova-present ' "$work/frames.log")
+[[ $before == "$after" && $before -gt 0 ]] || { cat "$work/frames.log" >&2; exit 1; }
+echo "Idle output: zero additional submissions over 500 ms ($after total)."
+echo "Two independent xdg clients configured, submitted shm buffers and received frame callbacks."
+echo "An earlier abrupt client disconnect did not prevent subsequent clients from rendering."
+if [[ ${NOVA_INPUT_TEST:-} == 1 ]]; then echo "Both clients verified keyboard focus, xdg move, resize, minimize and restore."; fi

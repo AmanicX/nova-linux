@@ -1,0 +1,150 @@
+// Included only by the Xvfb input test. Model an application titlebar and resize handle.
+#include <linux/input-event-codes.h>
+#include <stdio.h>
+#ifdef NOVA_INPUT_TEST
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#endif
+static int local_x = -1, local_y = -1, down, key_received, width, height;
+static int keyboard_enters;
+static uint32_t last_press_serial;
+static struct xdg_toplevel *test_top;
+
+static void point(wl_fixed_t x, wl_fixed_t y) {
+    local_x = wl_fixed_to_int(x);
+    local_y = wl_fixed_to_int(y);
+}
+static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
+                          wl_fixed_t x, wl_fixed_t y) { point(x, y); }
+static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
+    local_x = local_y = -1;
+}
+static void motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y) { point(x, y); }
+static void button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t code, uint32_t state) {
+    down = (state == WL_POINTER_BUTTON_STATE_PRESSED);
+    if (down) last_press_serial = serial;
+    if (down && code == BTN_LEFT) xdg_toplevel_move(data, seat, serial);
+    if (down && code == BTN_RIGHT) xdg_toplevel_resize(data, seat, serial, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT);
+}
+static void map(void *data, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size) { close(fd); }
+static void key_enter(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys) {
+    keyboard_enters++;
+}
+static void key_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {}
+static void key(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t code, uint32_t state) {
+    if (code == KEY_A && state == WL_KEYBOARD_KEY_STATE_PRESSED) key_received = 1;
+}
+static void mods(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t depressed, uint32_t latched,
+                 uint32_t locked, uint32_t group) {}
+static void size(void *data, struct xdg_toplevel *top, int32_t w, int32_t h, struct wl_array *states) {
+    width = w;
+    height = h;
+}
+static void bind_input(struct xdg_toplevel *top) {
+    test_top = top;
+    static const struct wl_pointer_listener pointer = {
+        .enter = pointer_enter, .leave = pointer_leave, .motion = motion, .button = button,
+    };
+    static const struct wl_keyboard_listener keyboard = {
+        .keymap = map, .enter = key_enter, .leave = key_leave, .key = key, .modifiers = mods,
+    };
+    static const struct xdg_toplevel_listener top_events = {.configure = size};
+    wl_pointer_add_listener(wl_seat_get_pointer(seat), &pointer, top);
+    wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &keyboard, NULL);
+    xdg_toplevel_add_listener(top, &top_events, NULL);
+}
+
+#ifdef NOVA_QMP_TEST
+static void stage(const char *name) {
+    printf("NOVA_INPUT_STAGE %s\n", name);
+    fflush(stdout);
+}
+static void check_input(struct wl_display *display, struct wl_surface *surface) {
+    stage("point");
+    while (local_x <= 0 || local_y <= 0) assert(wl_display_dispatch(display) >= 0);
+    int original_x = local_x, original_y = local_y;
+    stage("move");
+    while (!down) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    stage("move-drag");
+    while (down) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    assert(abs(local_x - original_x) <= 1 && abs(local_y - original_y) <= 1);
+    stage("resize");
+    while (!down || !key_received) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    stage("resize-drag");
+    while (width <= 96 || height <= 96) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    attach(surface, width, height);
+    while (!presented) assert(wl_display_dispatch(display) >= 0);
+    stage("release");
+    while (down) assert(wl_display_dispatch(display) >= 0);
+    int enters_before_restore = keyboard_enters;
+    xdg_toplevel_set_minimized(test_top);
+    assert(wl_display_roundtrip(display) >= 0);
+    stage("minimized");
+    while (keyboard_enters <= enters_before_restore) assert(wl_display_dispatch(display) >= 0);
+    key_received = 0;
+    stage("restored");
+    while (!key_received) assert(wl_display_dispatch(display) >= 0);
+    puts("NOVA_INPUT_CHECK_OK");
+    fflush(stdout);
+}
+#else
+static void expect_pixel(Display *host, Window view, unsigned long color) {
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        XImage *image = XGetImage(host, view, 265, 224, 1, 1, AllPlanes, ZPixmap);
+        assert(image);
+        int correct = (XGetPixel(image, 0, 0) & 0xffffff) == color;
+        XDestroyImage(image);
+        if (correct) return;
+        usleep(10000);
+    }
+    assert(!"unexpected framebuffer pixel");
+}
+
+static void check_input(struct wl_display *display, struct wl_surface *surface) {
+    xdg_toplevel_move(test_top, seat, 0); // No pressed-button grab: must be ignored.
+    assert(wl_display_roundtrip(display) >= 0);
+    assert(system("xdotool search --onlyvisible --name 'Nova OS' windowfocus mousemove --window %1 25 25") == 0);
+    while (local_x != 25 || local_y != 25) assert(wl_display_dispatch(display) >= 0);
+    assert(system("xdotool mousedown 1") == 0);
+    while (!down) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0); // The move request was processed.
+    assert(system("xdotool mousemove_relative -- 130 110 mouseup 1") == 0);
+    while (down) assert(wl_display_dispatch(display) >= 0);
+    assert(system("xdotool mousemove_relative -- 8 8") == 0);
+    while (local_x != 33 || local_y != 33) assert(wl_display_dispatch(display) >= 0);
+    assert(system("xdotool key a mousedown 3") == 0);
+    while (!key_received || !down) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    assert(system("xdotool mousemove_relative -- 48 32") == 0);
+    while (width != 144 || height != 128) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    attach(surface, width, height);
+    while (!presented) assert(wl_display_dispatch(display) >= 0);
+    assert(system("xdotool mouseup 3") == 0);
+    while (down) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    int x = local_x, y = local_y;
+    xdg_toplevel_move(test_top, seat, last_press_serial); // Stale after release.
+    assert(wl_display_roundtrip(display) >= 0);
+    assert(system("xdotool mousemove_relative -- 4 4") == 0);
+    while (local_x == x && local_y == y) assert(wl_display_dispatch(display) >= 0);
+    assert(local_x == x + 4 && local_y == y + 4);
+    // Check the host framebuffer as well as the Wayland protocol. After the
+    // move and resize, (265,224) lies only inside the enlarged window.
+    Display *host = XOpenDisplay(NULL);
+    assert(host);
+    Window view = strtoul(getenv("NOVA_XID"), NULL, 10);
+    expect_pixel(host, view, 0x507d87);
+    xdg_toplevel_set_minimized(test_top);
+    assert(wl_display_roundtrip(display) >= 0);
+    expect_pixel(host, view, 0x1f2124);
+    assert(system("xdotool key Super_L+Shift_L+m") == 0);
+    expect_pixel(host, view, 0x507d87);
+    XCloseDisplay(host);
+}
+#endif

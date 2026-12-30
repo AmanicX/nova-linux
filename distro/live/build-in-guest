@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $(systemd-detect-virt --vm) =~ ^(kvm|qemu)$ ]]
+[[ $(findmnt -n -o LABEL /mnt/work) == NOVA_WORK ]]
+[[ $(findmnt -n -o LABEL /mnt/input) == NOVA_INPUT ]]
+exec >/dev/ttyS0 2>&1
+echo "Nova offline image assembly"
+systemctl start pacman-init.service
+pacman --config /mnt/input/pacman.conf -Sy --needed --noconfirm archlinux-keyring archiso grub
+profile_args=()
+if [[ -f /mnt/input/compositor ]]; then profile_args=(--desktop /mnt/input/compositor); fi
+if [[ -d /mnt/input/cursor-theme ]]; then
+    export NOVA_STAGED_CURSOR_THEME=/mnt/input/cursor-theme
+fi
+bash /mnt/input/prepare-live-profile /mnt/work/profile "${profile_args[@]}"
+cp /mnt/input/pacman.conf /mnt/work/profile/pacman.conf
+mkarchiso -v -w /mnt/work/assemble -o /mnt/work/out /mnt/work/profile
+mkdir /mnt/work/result
+mv /mnt/work/out/*.iso /mnt/work/result/nova-live.iso
+cp /mnt/work/profile/profiledef.sh /mnt/work/result/
+cp /mnt/work/profile/packages.x86_64 /mnt/work/result/
+pacman -Q archiso grub erofs-utils mkinitcpio > /mnt/work/result/builder-versions.txt
+uname -r > /mnt/work/result/builder-kernel.txt
+sha256sum /mnt/input/repo/{core,extra}.db > /mnt/work/result/repository-metadata.sha256
+cd /mnt/work/result
+sha256sum nova-live.iso > SHA256SUMS
+sync
+echo NOVA_BUILD_OK

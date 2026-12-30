@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Test the actual EFI boot entry, getty session and guest NAT, without disks."""
+import argparse
+import base64
+import hashlib
+import os
+import json
+import socket
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from demo_images import export_screenshots
+
+ROOT = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("iso", type=Path)
+parser.add_argument("firmware", type=Path, help="combined x86_64 OVMF image")
+parser.add_argument("--desktop", action="store_true", help="also type into the real guest terminal")
+parser.add_argument("--local-cursor", action="store_true", help="verify the user-supplied themed pointer loaded")
+parser.add_argument("--screenshots", type=Path, help="export desktop boot captures as PNG (requires FFmpeg)")
+args = parser.parse_args()
+if (args.screenshots or args.local_cursor) and not args.desktop:
+    parser.error("--screenshots and --local-cursor require --desktop")
+
+service = b"""[Unit]
+Description=Nova live VM acceptance checks
+After=NetworkManager.service getty@tty1.service
+[Service]
+Type=simple
+ImportCredential=nova-test.sh
+ExecStart=/usr/bin/bash %d/nova-test.sh
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/ttyS0
+"""
+credentials = {
+    "systemd.extra-unit.nova-check.service": service,
+    "systemd.unit-dropin.multi-user.target": b"[Unit]\nWants=nova-check.service\n",
+    "nova-test.sh": (ROOT / "tests/live-health.sh").read_bytes(),
+}
+if args.desktop:
+    credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_DESKTOP=1\n"
+if args.local_cursor:
+    credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_LOCAL_CURSOR=1\n"
+command = [
+    "qemu-system-x86_64", "-machine", "q35,i8042=off" if args.desktop else "q35", "-accel", "kvm", "-cpu", "host",
+    "-m", "2048", "-smp", "2", "-bios", str(args.firmware.resolve(strict=True)),
+    "-cdrom", str(args.iso.resolve(strict=True)), "-boot", "d", "-no-reboot",
+    "-display", "none", "-monitor", "none", "-nic", "user,model=virtio-net-pci",
+]
+if args.desktop:
+    command.extend(["-vga", "none", "-device", "virtio-vga",
+                    "-device", "virtio-tablet-pci" if args.local_cursor else "virtio-mouse-pci",
+                    "-device", "virtio-keyboard-pci"])
+if data_dir := os.getenv("QEMU_DATADIR"):
+    command.extend(["-L", data_dir])
+for key, value in credentials.items():
+    encoded = base64.b64encode(value).decode("ascii")
+    command.extend(["-smbios", f"type=11,value=io.systemd.credential.binary:{key}={encoded}"])
+
+(ROOT / "build").mkdir(exist_ok=True)
+logs = Path(tempfile.mkdtemp(prefix="live-test.", dir=ROOT / "build"))
+print(f"Serial logs: {logs}", flush=True)
+boot_ids = set()
+ordered_boot_ids = []
+for boot in (1, 2):
+    log = logs / f"boot-{boot}.log"
+    boot_command = command + ["-serial", f"file:{log}"]
+    if args.desktop:
+        boot_command.extend(["-qmp", f"unix:{logs}/qmp-{boot}.sock,server=on,wait=off"])
+    with subprocess.Popen(boot_command) as vm:
+        try:
+            if args.desktop:
+                deadline = time.monotonic() + 180
+                while vm.poll() is None and time.monotonic() < deadline:
+                    text = log.read_text(errors="replace") if log.exists() else ""
+                    if "NOVA_TERMINAL_READY" in text: break
+                    time.sleep(.1)
+                else:
+                    raise RuntimeError(f"Guest terminal did not become ready: {log}")
+                with socket.socket(socket.AF_UNIX) as qmp:
+                    qmp.settimeout(5)
+                    qmp.connect(str(logs / f"qmp-{boot}.sock"))
+                    stream = qmp.makefile("rwb")
+                    stream.readline()
+                    def execute(name, arguments=None):
+                        message = {"execute": name}
+                        if arguments is not None: message["arguments"] = arguments
+                        stream.write((json.dumps(message) + "\n").encode())
+                        stream.flush()
+                        while True:
+                            reply = json.loads(stream.readline())
+                            if "error" in reply: raise RuntimeError(reply["error"])
+                            if "return" in reply: return reply["return"]
+                    execute("qmp_capabilities")
+                    initial_motion = [
+                        {"type": "rel", "data": {"axis": "x", "value": 20}},
+                        {"type": "rel", "data": {"axis": "y", "value": 40}},
+                    ]
+                    if args.local_cursor:
+                        initial_motion = [
+                            {"type": "abs", "data": {"axis": "x", "value": 1200}},
+                            {"type": "abs", "data": {"axis": "y", "value": 1800}},
+                        ]
+                    execute("input-send-event", {"events": initial_motion + [
+                        {"type": "btn", "data": {"button": "left", "down": True}},
+                        {"type": "btn", "data": {"button": "left", "down": False}},
+                    ]})
+                    time.sleep(.1)
+                    execute("screendump", {"filename": str(logs / f"terminal-boot-{boot}.ppm")})
+                    if args.local_cursor:
+                        # Leave the first window keyboard-focused while moving the
+                        # pointer onto the desktop so its default shape is visible.
+                        execute("input-send-event", {"events": [
+                            {"type": "abs", "data": {"axis": "x", "value": 25000}},
+                            {"type": "abs", "data": {"axis": "y", "value": 14000}},
+                        ]})
+                        time.sleep(.15)
+                        execute("screendump", {"filename": str(logs / f"cursor-boot-{boot}.ppm")})
+                    for char in "echo nova-terminal-ok > /home/nova/nova-proof\n":
+                        mapping = {" ": "spc", "-": "minus", ">": "dot", "/": "slash", "\n": "ret"}
+                        code = mapping.get(char, char)
+                        events = []
+                        def key(code, down):
+                            return {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
+                        if char == ">": events.append(key("shift", True))
+                        events.extend([key(code, True), key(code, False)])
+                        if char == ">": events.append(key("shift", False))
+                        execute("input-send-event", {"events": events})
+                        time.sleep(.015)
+            vm.wait(timeout=240)
+            if vm.returncode: raise RuntimeError(f"QEMU exited {vm.returncode}: {log}")
+        except subprocess.TimeoutExpired:
+            raise SystemExit(f"Guest did not power down: {log}") from None
+        finally:
+            if vm.poll() is None: vm.terminate()
+    lines = log.read_text(errors="replace").splitlines()
+    markers = [line.removeprefix("NOVA_LIVE_OK ") for line in lines if line.startswith("NOVA_LIVE_OK ")]
+    if len(markers) != 1 or markers[0] in boot_ids:
+        raise SystemExit(f"Missing independent guest success marker: {log}")
+    boot_ids.add(markers[0])
+    ordered_boot_ids.append(markers[0])
+    print(f"Boot {boot}: {markers[0]}", flush=True)
+
+variant = "desktop" if args.desktop else "console"
+image = args.iso.resolve(strict=True)
+checksum = hashlib.sha256()
+with image.open("rb") as stream:
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        checksum.update(block)
+manifest = {
+    "variant": variant,
+    "iso": str(image),
+    "sha256": checksum.hexdigest(),
+    "bytes": image.stat().st_size,
+    "firmware": str(args.firmware.resolve()),
+    "logs": str(logs),
+    "boot_ids": ordered_boot_ids,
+    "checks": ["UEFI", "systemd", "UID 1000 tty1", "locked root", "DHCP", "DNS", "no failed units"]
+              + (["Nova compositor", "Foot terminal", "QMP-typed user-owned proof file"] if args.desktop else [])
+              + (["user-provided Xcursor theme loaded"] if args.local_cursor else []),
+}
+temporary = logs / "acceptance.json"
+temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+temporary.replace(ROOT / "build" / f"tested-{variant}.json")
+link = ROOT / "build" / f"nova-{variant}-dev.iso"
+if not link.exists() and not link.is_symlink():
+    link.symlink_to(image)
+elif link.is_symlink():
+    replacement = logs / "iso-link"
+    replacement.symlink_to(image)
+    replacement.replace(link)
+else:
+    print(f"Not replacing existing regular file: {link}")
+print(f"Acceptance record: build/tested-{variant}.json", flush=True)
+if args.screenshots:
+    print(f"Screenshots: {export_screenshots(logs, args.screenshots, 'live-desktop')}")

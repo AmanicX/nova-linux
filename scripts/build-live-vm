@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Offline mkarchiso builder. The only writable guest disk is a new regular file.
+set -euo pipefail
+source_script=$(realpath "$0")
+cd "$(dirname "$source_script")/.."
+if [[ $EUID == 0 ]]; then echo 'Run this host driver without root privileges.' >&2; exit 1; fi
+# A shell may read later portions of its script after a long-running command.
+# Freeze this driver so edits cannot change extraction logic mid-build.
+if [[ ${NOVA_BUILD_DRIVER_SNAPSHOT:-} != 1 ]]; then
+    mkdir -p build
+    driver=$(mktemp "$PWD/build/live-driver.XXXXXXXX")
+    cp "$source_script" "$driver"
+    trap 'rm -f -- "$driver"' EXIT
+    set +e
+    NOVA_BUILD_DRIVER_SNAPSHOT=1 bash "$driver" "$@"
+    status=$?
+    exit "$status"
+fi
+iso=$(realpath "${1:?usage: build-live-vm ARCH_INSTALL_ISO DETACHED_SIGNATURE}")
+sig=$(realpath "${2:?missing ISO signature}")
+sync_dir=${NOVA_SYNC_DIR:-/var/lib/pacman/sync}
+cache_dir=${NOVA_CACHE_DIR:-/var/cache/pacman/pkg}
+lock=distro/live/inputs.lock
+desktop_binary=${3:-}
+if [[ -n $desktop_binary ]]; then
+    desktop_binary=$(realpath "$desktop_binary")
+    [[ -x $desktop_binary ]] || { echo 'Expected an executable compositor binary' >&2; exit 2; }
+    lock=distro/live/desktop-inputs.lock
+fi
+[[ -f $iso && -f $sig && $EUID != 0 ]]
+# Trust the supported release signer, not every package maintainer in the ring.
+signer=3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C
+verification=$(gpgv --status-fd 1 --keyring /etc/pacman.d/gnupg/pubring.gpg "$sig" "$iso")
+grep -Fq "[GNUPG:] VALIDSIG $signer " <<< "$verification"
+echo "f8afaefe7db7f33017f6b510526f565867b4482977c68e8b2d3b6471f274f468  $iso" | sha256sum --check
+mkdir -p build
+work=$(mktemp -d "$PWD/build/live-build.XXXXXXXX")
+echo "Builder files and serial log: $work"
+input=$work/input
+mkdir -p "$input/repo" "$work/db/local"
+cp "$sync_dir"/{core,extra}.db "$input/repo/"
+ln -s "$input/repo" "$work/db/sync"
+cp scripts/prepare-live-profile "$input/"
+cp distro/live/build-in-guest "$input/"
+cp LICENSE "$input/"
+profile_args=()
+if [[ -n $desktop_binary ]]; then
+    cp "$desktop_binary" "$input/compositor"
+    sha256sum "$desktop_binary" > "$work/compositor.sha256"
+    profile_args=(--desktop "$desktop_binary")
+    if [[ -n ${NOVA_CURSOR_ARCHIVE:-} ]]; then
+        cursor_archive=$(realpath "$NOVA_CURSOR_ARCHIVE")
+        python3 scripts/import-cursor-theme "$cursor_archive" "$input/cursor-theme"
+        sha256sum "$cursor_archive" > "$work/cursor-archive.sha256"
+    fi
+elif [[ -n ${NOVA_CURSOR_ARCHIVE:-} ]]; then
+    echo 'NOVA_CURSOR_ARCHIVE requires a desktop compositor binary' >&2
+    exit 2
+fi
+scripts/prepare-live-profile "$work/profile" "${profile_args[@]}"
+mapfile -t packages < "$work/profile/packages.x86_64"
+cat > "$input/pacman.conf" <<'CONF'
+[options]
+Architecture = auto
+SigLevel = Required DatabaseOptional
+[core]
+Server = file:///mnt/input/repo
+[extra]
+Server = file:///mnt/input/repo
+CONF
+pacman --config "$input/pacman.conf" --dbpath "$work/db" -Sp \
+    --print-format '%n %v %f %h' archiso grub "${packages[@]}" > "$work/inputs.txt"
+diff -u "$lock" "$work/inputs.txt"
+while read -r name version file digest; do
+    package=$(realpath -m "$cache_dir/$file")
+    [[ -f $package ]] || { echo "Missing cached input: $file" >&2; exit 1; }
+    echo "$digest  $package" | sha256sum --check --status
+    ln -s "$package" "$input/repo/$file"
+    [[ -f $package.sig ]] || { echo "Missing detached signature: $file.sig" >&2; exit 1; }
+    ln -s "$package.sig" "$input/repo/$file.sig"
+done < "$work/inputs.txt"
+xorriso -as mkisofs -quiet -R -J -iso-level 3 -follow-links -V NOVA_INPUT \
+    -o "$work/input.iso" "$input"
+bsdtar -xf "$iso" -C "$work" arch/boot/x86_64/{vmlinuz-linux,initramfs-linux.img}
+label=$(blkid -p -s LABEL -o value "$iso")
+[[ $label =~ ^ARCH_[0-9]+$ ]]
+truncate -s 14G "$work/guest.img"
+mkfs.ext4 -q -L NOVA_WORK "$work/guest.img"
+append="archisolabel=$label archisobasedir=arch cow_spacesize=2G console=ttyS0,115200"
+# The offline builder takes UTC from the VM's RTC; the releng ISO otherwise
+# waits indefinitely for an NTP peer before initializing its package keyring.
+append+=" systemd.mask=systemd-time-wait-sync.service"
+append+=" systemd.mount-extra=LABEL=NOVA_WORK:/mnt/work:ext4:rw"
+append+=" systemd.mount-extra=LABEL=NOVA_INPUT:/mnt/input:iso9660:ro"
+append+=" systemd.run=\"/bin/bash /mnt/input/build-in-guest\""
+append+=" systemd.run_success_action=poweroff systemd.run_failure_action=poweroff"
+qemu_args=(-machine q35 -accel kvm -cpu host -smp 4 -m 4096 -no-reboot
+    -display none -vga none -monitor none -nic none -serial "file:$work/serial.log"
+    -kernel "$work/arch/boot/x86_64/vmlinuz-linux" -initrd "$work/arch/boot/x86_64/initramfs-linux.img"
+    -append "$append" -cdrom "$iso" -drive "file=$work/input.iso,format=raw,media=cdrom,readonly=on"
+    -drive "file=$work/guest.img,format=raw,if=virtio")
+if [[ -n ${QEMU_DATADIR:-} ]]; then qemu_args+=(-L "$QEMU_DATADIR"); fi
+timeout 45m qemu-system-x86_64 "${qemu_args[@]}"
+grep -q '^NOVA_BUILD_OK' "$work/serial.log" || { tail -80 "$work/serial.log" >&2; exit 1; }
+debugfs -R "dump /result/nova-live.iso $work/nova-live.iso" "$work/guest.img"
+debugfs -R "dump /result/SHA256SUMS $work/SHA256SUMS" "$work/guest.img"
+for file in profiledef.sh packages.x86_64 builder-versions.txt builder-kernel.txt repository-metadata.sha256; do
+    debugfs -R "dump /result/$file $work/$file" "$work/guest.img"
+    [[ -s $work/$file ]] || { echo "Missing guest provenance: $file" >&2; exit 1; }
+done
+bsdtar -xOf "$work/nova-live.iso" nova/pkglist.x86_64.txt > "$work/installed-packages.txt"
+(cd "$work" && sha256sum -c SHA256SUMS)
+echo "$work/nova-live.iso"

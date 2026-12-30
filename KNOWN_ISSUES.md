@@ -1,0 +1,11 @@
+# Known limitations
+
+* The tested ISO is a boot-path diagnostic with no shell, network stack configuration, installer or graphical session. It stays idle after printing the marker. Use a VM, not a physical disk.
+* The tested development ISO boots into Nova's compositor and Foot terminal. It does not include the graphical shell or installer. Package input tuples are locked, but builder templates, databases, timestamps and image identifiers are not yet fully reproducible release inputs.
+* The nested compositor now supports output/seat advertisement, keyboard/pointer routing, stacking, mapped window lifecycle, client-requested move/resize and damage tracking. Popups are still dismissed. No XWayland integration, clipboard, secure session lock, hotplug, multi-monitor policy or production desktop session is ready.
+* The optional `drm` feature passed a libseat-mediated single-output VM test with real libinput keyboard/pointer, dragging/resizing and scanout pixels as UID 1000. It must not be selected as a host login session: VT/device-loss handling still needs coverage. It does not yet provide hardware-accelerated direct rendering.
+* Both renderers share opening and minimize/restore motion; until Nova has a shell icon, minimized windows target the bottom edge and are restored by shortcut. Closing, rounded corners, shadows, glass, the theme engine and shell layouts remain open.
+* The user-provided cursor applies to the native development session. Nested mode inherits the host pointer; tablet support, hardware cursor planes, HiDPI and a user-facing theme chooser are still open. The supplied archive has no included redistribution license and is excluded from source and default images.
+* RustSec reports three transitive warnings with no published fixed versions in the scanned snapshot. See `docs/dependencies.md` for the dependency paths. Release review is outstanding.
+* Rendering through EGL/GLES does not establish hardware acceleration or latency on other devices. Nested tests check actual framebuffer pixels after dragging/resizing and short idle submission windows; no real-hardware GPU benchmarks have run.
+* No production dependency audit, release signing, Secure Boot verification, ISO redistribution review or independent clean rebuild has been completed.

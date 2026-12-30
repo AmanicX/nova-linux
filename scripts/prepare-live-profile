@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Produce archiso input only. Target must be fresh. Never invokes mkarchiso.
+set -euo pipefail
+dest=${1:?usage: prepare-live-profile NEW_DIRECTORY}
+desktop_binary=
+if [[ $# -gt 1 ]]; then
+    [[ $# == 3 && $2 == --desktop && -f $3 ]] || { echo 'Optional arguments: --desktop COMPOSITOR_BINARY' >&2; exit 2; }
+    desktop_binary=$(realpath "$3")
+fi
+base=/usr/share/archiso/configs/baseline
+mkdir -- "$dest"
+cp -r "$base/grub" "$dest/"
+cp "$base/pacman.conf" "$dest/"
+root=$dest/airootfs
+etc=$root/etc
+mkdir -p "$etc"/{mkinitcpio.conf.d,sysusers.d,tmpfiles.d,systemd/system/getty@tty1.service.d}
+cp "$base/airootfs/etc/mkinitcpio.conf.d/archiso.conf" "$etc/mkinitcpio.conf.d/"
+cp "$base/airootfs/etc/locale.conf" "$etc/"
+cp -P "$base/airootfs/etc/localtime" "$etc/"
+printf 'KEYMAP=us\n' > "$etc/vconsole.conf"
+# The live session already has a locked root account. Interactive permanent
+# system provisioning belongs to an installed system, not a disposable boot.
+mkdir -p "$etc/systemd/system/systemd-firstboot.service.d"
+printf '[Unit]\nConditionPathExists=!/run/archiso/bootmnt\n' \
+    > "$etc/systemd/system/systemd-firstboot.service.d/live.conf"
+mkdir -p "$etc/systemd/system-generators"
+ln -s /dev/null "$etc/systemd/system-generators/systemd-gpt-auto-generator"
+cat > "$dest/profiledef.sh" <<'PROFILE'
+iso_name=nova-dev
+iso_label=NOVA_DEV
+iso_publisher='Nova OS contributors'
+iso_application='Nova OS development live console'
+iso_version=0.1
+install_dir=nova
+arch=x86_64
+bootmodes=('uefi.grub')
+pacman_conf=pacman.conf
+airootfs_image_type=erofs
+airootfs_image_tool_options=(-zlzma,109 -E ztailpacking)
+file_permissions=()
+PROFILE
+printf '%s\n' base linux linux-firmware mkinitcpio mkinitcpio-archiso networkmanager > "$dest/packages.x86_64"
+printf 'nova-live\n' > "$etc/hostname"
+printf 'Nova OS development live console (Arch bootstrap)\\n\\l\n' > "$etc/issue"
+printf 'u nova 1000 "Live user" /home/nova /bin/bash\n' > "$etc/sysusers.d/nova-live.conf"
+printf 'd /home/nova 0700 nova nova -\n' > "$etc/tmpfiles.d/nova-live.conf"
+cat > "$etc/systemd/system/getty@tty1.service.d/live.conf" <<'GETTY'
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --noreset --noclear --autologin nova - ${TERM}
+GETTY
+mkdir -p "$etc/systemd/system/multi-user.target.wants"
+ln -s /usr/lib/systemd/system/NetworkManager.service "$etc/systemd/system/multi-user.target.wants/"
+if [[ -n $desktop_binary ]]; then
+    install -Dm755 "$desktop_binary" "$root/usr/bin/nova-compositor"
+    printf 'file_permissions["/usr/bin/nova-compositor"]="0:0:755"\n' >> "$dest/profiledef.sh"
+    license=$(dirname "$0")/../LICENSE
+    if [[ ! -f $license ]]; then license=$(dirname "$0")/LICENSE; fi
+    install -Dm644 "$license" "$root/usr/share/licenses/nova-compositor/LICENSE"
+    if [[ -n ${NOVA_STAGED_CURSOR_THEME:-} ]]; then
+        icon_dir=$root/usr/share/icons/NovaLocal
+        mkdir -p "$icon_dir"
+        cp -r "$NOVA_STAGED_CURSOR_THEME"/{index.theme,cursors} "$icon_dir/"
+    fi
+    printf '%s\n' foot seatd libinput pixman libxkbcommon wayland ttf-dejavu >> "$dest/packages.x86_64"
+    mkdir -p "$root/home/nova"
+    cat > "$root/home/nova/.bash_profile" <<'LOGIN'
+if [[ $(tty) == /dev/tty1 && -z ${WAYLAND_DISPLAY:-} ]]; then
+    printf 'Starting the Nova development compositor (software fallback).\n'
+    printf 'Closing the terminal returns to this recovery console.\n'
+    mkdir -p "$HOME/.local/state"
+    if [[ -f /usr/share/icons/NovaLocal/index.theme ]]; then
+        export XCURSOR_THEME="${XCURSOR_THEME:-NovaLocal}"
+        export XCURSOR_SIZE="${XCURSOR_SIZE:-32}"
+    fi
+    NOVA_SESSION_EVENTS=1 LIBSEAT_BACKEND=logind /usr/bin/nova-compositor --drm -- /usr/bin/foot >>"$HOME/.local/state/nova-session.log" 2>&1
+    printf 'Compositor stopped. Recovery console is available.\n'
+fi
+LOGIN
+fi
+sed -i 's/menuentry "Arch Linux (/menuentry "Nova OS development (/' "$dest/grub/grub.cfg"
+echo "Prepared $dest for mkarchiso in a disposable Arch builder VM."

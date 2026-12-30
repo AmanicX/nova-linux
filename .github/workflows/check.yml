@@ -1,0 +1,23 @@
+name: Foundation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  nested:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libwayland-dev wayland-protocols libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libinput-dev libseat-dev libudev-dev libpixman-1-dev xvfb xauth xdotool
+      - run: cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --all-features --locked
+      - run: xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 scripts/test-nested
+      - run: scripts/test-input
+  boot-probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y grub-efi-amd64-bin mtools dosfstools libarchive-tools xorriso qemu-system-x86 ovmf linux-image-generic
+      - name: Copy guest kernel into workspace
+        run: sudo install -m644 "$(find /boot -name 'vmlinuz-*' | sort -V | tail -1)" guest-kernel
+      - run: scripts/build-probe-iso guest-kernel
+      - run: scripts/test-probe-vm build/nova-uefi-probe.iso /usr/share/OVMF/OVMF_CODE_4M.fd --vars /usr/share/OVMF/OVMF_VARS_4M.fd

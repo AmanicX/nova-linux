@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Generate the complete profile from the installed archiso data, without root.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+profile=$temp/profile
+scripts/prepare-live-profile "$profile"
+if scripts/prepare-live-profile "$profile" 2>/dev/null; then
+    echo 'Generator overwrote an existing profile' >&2
+    exit 1
+fi
+declare -A file_permissions=()
+source "$profile/profiledef.sh"
+[[ ${bootmodes[*]} == uefi.grub ]]
+etc=$profile/airootfs/etc
+grep -Eq '^SigLevel[[:blank:]]*=[[:blank:]]*Required([[:blank:]]|$)' "$profile/pacman.conf"
+grep -qx 'networkmanager' "$profile/packages.x86_64"
+grep -q '^u nova 1000 ' "$etc/sysusers.d/nova-live.conf"
+grep -q -- '--autologin nova ' "$etc/systemd/system/getty@tty1.service.d/live.conf"
+[[ $(readlink "$etc/systemd/system/multi-user.target.wants/NetworkManager.service") == /usr/lib/systemd/system/NetworkManager.service ]]
+[[ ! -e $etc/shadow && ! -L $etc/systemd/system/multi-user.target.wants/sshd.service ]]
+[[ $(readlink "$etc/localtime") == /usr/share/zoneinfo/UTC ]]
+grep -qx 'KEYMAP=us' "$etc/vconsole.conf"
+grep -qx 'ConditionPathExists=!/run/archiso/bootmnt' "$etc/systemd/system/systemd-firstboot.service.d/live.conf"
+scripts/prepare-live-profile "$temp/desktop" --desktop /usr/bin/true
+cmp /usr/bin/true "$temp/desktop/airootfs/usr/bin/nova-compositor"
+source "$temp/desktop/profiledef.sh"
+[[ ${file_permissions[/usr/bin/nova-compositor]} == 0:0:755 ]]
+cmp LICENSE "$temp/desktop/airootfs/usr/share/licenses/nova-compositor/LICENSE"
+grep -qx foot "$temp/desktop/packages.x86_64"
+grep -q '/usr/bin/nova-compositor --drm -- /usr/bin/foot' "$temp/desktop/airootfs/home/nova/.bash_profile"
+if scripts/prepare-live-profile "$temp/invalid" --desktop /nonexistent 2>/dev/null; then
+    echo 'Generator accepted a missing desktop binary' >&2
+    exit 1
+fi
+echo 'Profile generation, account configuration, networking unit and package trust checks passed.'

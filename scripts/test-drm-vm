@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Run the native software-fallback compositor as nova on a guest-owned DRM card."""
+import argparse
+import base64
+import os
+from pathlib import Path
+import re
+import shutil
+import json
+import socket
+import subprocess as sp
+import tempfile
+import time
+from demo_images import export_screenshots
+
+ROOT = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("iso", type=Path, help="Nova console-only ISO (without an auto-started compositor)")
+parser.add_argument("firmware", type=Path, help="combined x86_64 OVMF image")
+parser.add_argument("--screenshots", type=Path, help="export verified scanout captures as PNG (requires FFmpeg)")
+parser.add_argument("--cursor-archive", type=Path, help="test a local Xcursor ZIP without rebuilding the console ISO")
+args = parser.parse_args()
+iso = args.iso.resolve(strict=True)
+packages = sp.check_output(["bsdtar", "-xOf", iso, "nova/pkglist.x86_64.txt"], text=True)
+if any(line.startswith("foot ") for line in packages.splitlines()):
+    parser.error("use the live-console image; the desktop image already starts a compositor on tty1")
+work = Path(tempfile.mkdtemp(prefix="drm-test.", dir=ROOT / "build"))
+payload = work / "payload"
+(payload / "lib").mkdir(parents=True)
+print(f"DRM test inputs and logs: {work}", flush=True)
+if args.cursor_archive:
+    icons = payload / "icons"
+    icons.mkdir()
+    sp.run(["python3", ROOT / "scripts/import-cursor-theme", args.cursor_archive,
+            icons / "NovaLocal"], check=True)
+sp.run(["cargo", "build", "--locked", "--features", "drm"], cwd=ROOT, check=True)
+shutil.copyfile(ROOT / "target/debug/nova-compositor", payload / "compositor")
+os.chmod(payload / "compositor", 0o755)
+xml = Path(sp.check_output(["pkg-config", "--variable=pkgdatadir", "wayland-protocols"], text=True).strip()) / "stable/xdg-shell/xdg-shell.xml"
+sp.run(["wayland-scanner", "client-header", xml, work / "xdg-shell-client.h"], check=True)
+sp.run(["wayland-scanner", "private-code", xml, work / "xdg-shell.c"], check=True)
+sp.run(["cc", "-Wall", "-Werror", f"-I{work}", ROOT / "tests/xdg-frame.c",
+        work / "xdg-shell.c", "-DNOVA_QMP_TEST", "-lwayland-client", "-o", payload / "client"], check=True)
+for binary in ("compositor", "client"):
+    libraries = sp.check_output(["ldd", payload / binary], text=True)
+    for library in re.findall(r"(/[^\s()]+)", libraries):
+        source = Path(library)
+        if source.is_file():
+            shutil.copy2(source, payload / "lib" / source.name)
+shutil.copytree("/usr/share/X11/xkb", payload / "xkb", symlinks=False)
+shutil.copytree("/usr/share/libinput", payload / "libinput", symlinks=False)
+(payload / "clients").write_text("""#!/usr/bin/bash
+set -euo pipefail
+for attempt in 1; do
+    /mnt/native/lib/ld-linux-x86-64.so.2 --library-path /mnt/native/lib /mnt/native/client
+done
+echo NOVA_DRM_CLIENT_OK
+""")
+os.chmod(payload / "clients", 0o755)
+(payload / "verify").write_text("""#!/usr/bin/bash
+set -Eeuo pipefail
+trap 'echo NOVA_DRM_FAILED; cat /run/nova-native.log; journalctl -u nova-native.service --no-pager; systemctl poweroff --no-block' ERR
+systemctl stop getty@tty1.service
+cat /proc/bus/input/devices
+touch /run/nova-native.log
+tail --follow=name --retry --sleep-interval=.1 /run/nova-native.log >/dev/ttyS0 &
+follower=$!
+systemctl start --wait nova-native.service
+journalctl --sync
+kill "$follower"
+journalctl -u nova-native.service --no-pager
+[[ $(systemctl show nova-native.service -p ExecMainStatus --value) == 0 ]]
+grep NOVA_DRM_CLIENT_OK /run/nova-native.log
+echo NOVA_DRM_OK
+systemctl poweroff --no-block
+""")
+credentials = {
+    "systemd.extra-unit.mnt-native.mount": """[Unit]
+Description=Read-only Nova test payload
+[Mount]
+What=/dev/disk/by-label/NOVA_NATIVE
+Where=/mnt/native
+Type=iso9660
+Options=ro
+""",
+    "systemd.extra-unit.nova-native.service": """[Unit]
+Description=Nova native DRM acceptance session
+Requires=mnt-native.mount
+After=mnt-native.mount systemd-user-sessions.service
+Conflicts=getty@tty1.service
+[Service]
+Type=exec
+User=nova
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty-force
+StandardOutput=append:/run/nova-native.log
+StandardError=inherit
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=LIBSEAT_BACKEND=logind
+Environment=XKB_CONFIG_ROOT=/mnt/native/xkb
+Environment=LIBINPUT_QUIRKS_DIR=/mnt/native/libinput
+Environment=NOVA_TRACE_FRAMES=1
+Environment=NOVA_TRACE_INPUT=1
+ExecStart=/mnt/native/lib/ld-linux-x86-64.so.2 --library-path /mnt/native/lib /mnt/native/compositor --drm -- /mnt/native/clients
+TimeoutStartSec=30
+""",
+    "systemd.extra-unit.nova-drm-check.service": """[Unit]
+Description=Nova DRM guest checker
+Requires=mnt-native.mount
+After=mnt-native.mount getty@tty1.service
+[Service]
+Type=simple
+ExecStart=/usr/bin/bash /mnt/native/verify
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/ttyS0
+""",
+    "systemd.unit-dropin.multi-user.target": "[Unit]\nWants=nova-drm-check.service\n",
+}
+if args.cursor_archive:
+    credentials["systemd.extra-unit.nova-native.service"] += (
+        "Environment=XCURSOR_PATH=/mnt/native/icons\nEnvironment=XCURSOR_THEME=NovaLocal\n"
+        "Environment=XCURSOR_SIZE=32\nEnvironment=NOVA_SESSION_EVENTS=1\n"
+    )
+sp.run(["xorriso", "-as", "mkisofs", "-quiet", "-R", "-J", "-iso-level", "3",
+        "-V", "NOVA_NATIVE", "-o", work / "payload.iso", payload], check=True)
+command = [
+    "qemu-system-x86_64", "-machine", "q35,i8042=off", "-accel", "kvm", "-cpu", "host",
+    "-m", "2048", "-smp", "2", "-bios", str(args.firmware.resolve(strict=True)),
+    "-cdrom", str(iso), "-boot", "d", "-no-reboot",
+    "-drive", f"file={work}/payload.iso,format=raw,media=cdrom,readonly=on",
+    "-display", "none", "-vga", "none", "-device", "virtio-vga",
+    "-device", "virtio-mouse-pci", "-device", "virtio-keyboard-pci",
+    "-monitor", "none", "-nic", "none", "-serial", f"file:{work}/serial.log",
+    "-qmp", f"unix:{work}/qmp.sock,server=on,wait=off",
+]
+if data_dir := os.getenv("QEMU_DATADIR"):
+    command.extend(["-L", data_dir])
+for key, text in credentials.items():
+    encoded = base64.b64encode(text.encode()).decode()
+    command.extend(["-smbios", f"type=11,value=io.systemd.credential.binary:{key}={encoded}"])
+def relative(x, y):
+    return [{"type": "rel", "data": {"axis": axis, "value": value}} for axis, value in (("x", x), ("y", y))]
+
+
+def button(name, down):
+    return {"type": "btn", "data": {"button": name, "down": down}}
+
+
+def key(code, down):
+    return {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": code}}}
+
+
+stages = {
+    "point": relative(25, 25),
+    "move": [button("left", True)],
+    "move-drag": relative(40, 30) + [button("left", False)],
+    "resize": [
+        button("right", True),
+        key("a", True), key("a", False),
+    ],
+    "resize-drag": relative(48, 32),
+    "release": [button("right", False)],
+    "minimized": [key("meta_l", True), key("shift", True), key("m", True),
+                  key("m", False), key("shift", False), key("meta_l", False)],
+    "restored": [key("a", True), key("a", False)],
+}
+with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
+    deadline = time.monotonic() + 180
+    try:
+        while not (work / "qmp.sock").exists() and vm.poll() is None:
+            if time.monotonic() > deadline:
+                raise RuntimeError("QMP socket timeout")
+            time.sleep(.05)
+        qmp.connect(str(work / "qmp.sock"))
+        stream = qmp.makefile("rwb")
+        qmp.settimeout(5)
+        stream.readline()
+        def execute(name, arguments=None):
+            message = {"execute": name}
+            if arguments is not None: message["arguments"] = arguments
+            stream.write((json.dumps(message) + "\n").encode())
+            stream.flush()
+            while True:
+                reply = json.loads(stream.readline())
+                if "error" in reply: raise RuntimeError(reply["error"])
+                if "return" in reply: return reply["return"]
+        execute("qmp_capabilities")
+        (work / "mice.json").write_text(json.dumps(execute("query-mice"), indent=2))
+        def count_client_pixels(name):
+            screenshot = work / f"{name}.ppm"
+            execute("screendump", {"filename": str(screenshot)})
+            header, _, maximum, pixels = screenshot.read_bytes().split(b"\n", 3)
+            if header != b"P6" or maximum != b"255":
+                raise RuntimeError("Unexpected QEMU screenshot encoding")
+            return sum(pixels[i:i+3] == b"\x50\x7d\x87" for i in range(0, len(pixels), 3))
+
+        sent = set()
+        while vm.poll() is None and time.monotonic() < deadline:
+            text = (work / "serial.log").read_text(errors="replace") if (work / "serial.log").exists() else ""
+            for stage, events in stages.items():
+                if f"NOVA_INPUT_STAGE {stage}\n" in text and stage not in sent:
+                    if stage == "point" and "nova-opening offset=0" not in text:
+                        # Let the first window settle before exercising exact
+                        # drag coordinates. Validate that motion actually ran.
+                        continue
+                    if stage == "point":
+                        execute("screendump", {"filename": str(work / "opening-settled.ppm")})
+                    if stage == "release":
+                        # The client fills its buffer with RGB 50/7d/87. More
+                        # than 96² matching pixels proves enlargement in scanout.
+                        matching = count_client_pixels("resized")
+                        if matching <= 96 * 96:
+                            raise RuntimeError(f"Resized client did not appear in scanout: {matching} pixels")
+                    if stage in ("minimized", "restored"):
+                        time.sleep(.38)
+                        pixels = count_client_pixels(stage)
+                        if (stage == "minimized" and pixels != 0) or (stage == "restored" and pixels != matching):
+                            raise RuntimeError(f"Incorrect {stage} scanout: {pixels} client pixels")
+                    execute("input-send-event", {"events": events})
+                    sent.add(stage)
+            time.sleep(.05)
+        if vm.poll() is None:
+            raise RuntimeError(f"Guest timed out after input stages {sorted(sent)}; see {work}/serial.log")
+        if vm.returncode:
+            raise RuntimeError(f"QEMU failed with {vm.returncode}; see {work}/serial.log")
+    finally:
+        if vm.poll() is None:
+            vm.terminate()
+trace = (work / "serial.log").read_text(errors="replace").splitlines()
+if "NOVA_DRM_OK" not in trace:
+    raise SystemExit(f"DRM check failed; see {work}/serial.log")
+if args.cursor_archive and "nova-themed-cursor default" not in trace:
+    raise SystemExit(f"The user-provided cursor was not loaded: {work}/serial.log")
+offsets = [int(line.split("=")[1]) for line in trace if line.startswith("nova-opening offset=")]
+if not offsets or offsets[-1] != 0 or not any(value > 0 for value in offsets):
+    raise SystemExit(f"DRM opening did not present intermediate offsets: {work}/serial.log")
+print("Nova owned the guest DRM output as uid 1000; native keyboard, move, resize, minimize and restore passed.", flush=True)
+if args.screenshots:
+    print(f"Screenshots: {export_screenshots(work, args.screenshots, 'native-motion')}")
