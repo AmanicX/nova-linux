@@ -95,16 +95,22 @@ impl App {
                             };
                             return FilterResult::Intercept(action);
                         }
-                        if app.software_cursor
-                            && mods.ctrl
-                            && mods.alt
-                            && (keysyms::KEY_F1..=keysyms::KEY_F12).contains(&symbol)
-                        {
-                            return FilterResult::Intercept(if pressed {
-                                (symbol - keysyms::KEY_F1 + 1) as i32
-                            } else {
-                                0
-                            });
+                        if app.software_cursor && pressed && mods.ctrl && mods.alt {
+                            // XKB may translate Ctrl+Alt+Fn to a dedicated VT keysym.
+                            let vt = match symbol {
+                                keysyms::KEY_F1..=keysyms::KEY_F12 => symbol - keysyms::KEY_F1 + 1,
+                                keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12 => {
+                                    symbol - keysyms::KEY_XF86Switch_VT_1 + 1
+                                }
+                                _ => 0,
+                            };
+                            if vt > 0 {
+                                return FilterResult::Intercept(if app.shortcut_keys.insert(key) {
+                                    vt as i32
+                                } else {
+                                    0
+                                });
+                            }
                         }
                         FilterResult::Forward
                     },

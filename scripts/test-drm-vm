@@ -154,6 +154,11 @@ def key(code, down):
     return {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": code}}}
 
 
+def vt_keys(function_key):
+    keys = ("ctrl", "alt", function_key)
+    return [key(code, True) for code in keys] + [key(code, False) for code in reversed(keys)]
+
+
 stages = {
     "point": relative(25, 25),
     "move": [button("left", True)],
@@ -167,6 +172,7 @@ stages = {
     "minimized": [key("meta_l", True), key("shift", True), key("m", True),
                   key("m", False), key("shift", False), key("meta_l", False)],
     "restored": [key("a", True), key("a", False)],
+    "vt": [key("a", True), key("a", False)],
     "close": [key("a", True), key("a", False)],
 }
 with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
@@ -228,6 +234,14 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
             if pixels[probe:probe+3] != background:
                 raise RuntimeError("Closed window pixels remain in DRM scanout")
 
+        def wait_for_seat(marker):
+            limit = time.monotonic() + 8
+            while vm.poll() is None and time.monotonic() < limit:
+                if marker in (work / "serial.log").read_text(errors="replace").splitlines():
+                    return
+                time.sleep(.05)
+            raise RuntimeError(f"Missing seat event {marker!r}; see {work}/serial.log")
+
         sent = set()
         while vm.poll() is None and time.monotonic() < deadline:
             text = (work / "serial.log").read_text(errors="replace") if (work / "serial.log").exists() else ""
@@ -253,6 +267,19 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
                     if stage == "close":
                         check_close(events)
                     else:
+                        if stage == "vt":
+                            execute("input-send-event", {"events": vt_keys("f2")})
+                            wait_for_seat("nova-seat paused")
+                            if count_client_pixels("vt-away") != 0:
+                                raise RuntimeError("Compositor pixels still visible on switched VT")
+                            execute("input-send-event", {"events": vt_keys("f1")})
+                            wait_for_seat("nova-seat resumed")
+                            for _ in range(20):
+                                if count_client_pixels("vt-return") == matching:
+                                    break
+                                time.sleep(.05)
+                            else:
+                                raise RuntimeError("Window did not return to DRM scanout after VT switch")
                         execute("input-send-event", {"events": events})
                     sent.add(stage)
             time.sleep(.05)
@@ -273,6 +300,6 @@ if not offsets or offsets[-1] != 0 or not any(value > 0 for value in offsets):
     raise SystemExit(f"DRM opening did not present intermediate offsets: {work}/serial.log")
 if "nova-close settled" not in trace:
     raise SystemExit(f"DRM close did not settle: {work}/serial.log")
-print("nova-linux DRM passed keyboard, move, resize, minimize, restore and close scanout as uid 1000.", flush=True)
+print("nova-linux DRM passed keyboard, move, resize, minimize, restore, VT handoff and close as uid 1000.", flush=True)
 if args.screenshots:
     print(f"Screenshots: {export_screenshots(work, args.screenshots, 'native-motion')}")

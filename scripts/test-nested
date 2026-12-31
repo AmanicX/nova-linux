@@ -42,7 +42,12 @@ if [[ ${NOVA_INPUT_TEST:-} == 1 ]]; then
     xdotool windowsize --sync "$NOVA_XID" 800 600
     xdotool windowmove --sync "$NOVA_XID" 0 0
 fi
-NOVA_CRASH_AFTER_PRESENT=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"
+if [[ ${NOVA_INPUT_TEST:-} == 1 ]]; then
+    NOVA_CRASH_DURING_DRAG=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"
+    xdotool mouseup 1
+else
+    NOVA_CRASH_AFTER_PRESENT=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"
+fi
 for attempt in 1 2; do NOVA_CHECK_OPENING=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"; done
 if [[ -v NOVA_REDUCED_MOTION ]]; then
     if grep -Eq '^nova-(opening offset=|close )' "$work/frames.log"; then
@@ -64,4 +69,4 @@ after=$(grep -c '^nova-present ' "$work/frames.log")
 echo "Idle output: zero additional submissions over 500 ms ($after total)."
 echo "Two independent xdg clients configured, submitted shm buffers and received frame callbacks."
 echo "An earlier abrupt client disconnect did not prevent subsequent clients from rendering."
-if [[ ${NOVA_INPUT_TEST:-} == 1 ]]; then echo "Both clients verified keyboard focus, xdg move, resize, minimize and restore."; fi
+if [[ ${NOVA_INPUT_TEST:-} == 1 ]]; then echo "Both clients verified keyboard focus, xdg move, resize, minimize and restore after a client disconnected mid-drag."; fi

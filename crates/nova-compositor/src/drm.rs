@@ -30,7 +30,7 @@ use smithay::{
         rustix::fs::OFlags,
         wayland_server::{protocol::wl_callback::WlCallback, Display},
     },
-    utils::{DeviceFd, Rectangle, Transform},
+    utils::{DeviceFd, Rectangle, Transform, SERIAL_COUNTER},
 };
 use std::{cell::Cell, error::Error, io, rc::Rc, time::Instant};
 
@@ -184,12 +184,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     let seat_event = Rc::new(Cell::new(None));
     let seat_callback = seat_event.clone();
+    let mut previous_focus = None;
     events
         .handle()
         .insert_source(notifier, move |event, _, app| {
             if matches!(event, SessionEvent::PauseSession) {
                 app.input_enabled = false;
-                app.leave_host();
             }
             seat_callback.set(Some(event));
         })?;
@@ -246,17 +246,46 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         if let Some(event) = seat_event.take() {
             match event {
                 SessionEvent::PauseSession => {
+                    previous_focus = state.keyboard.current_focus().or(previous_focus);
+                    state.input_enabled = false;
                     input_control.suspend();
                     device.pause();
+                    state.leave_host();
                     pending = false;
+                    if state.trace_frames {
+                        eprintln!("nova-seat paused");
+                    }
                 }
                 SessionEvent::ActivateSession => {
+                    let was_paused = !device.is_active();
                     device.activate(true)?;
                     input_control
                         .resume()
                         .map_err(|_| invalid("could not resume input"))?;
                     state.dirty = true;
                     state.input_enabled = true;
+                    if was_paused {
+                        tracker = OutputDamageTracker::new(size, 1., Transform::Normal);
+                        if let Some(previous) = previous_focus.take() {
+                            let window = state
+                                .space
+                                .elements()
+                                .find(|window| {
+                                    window
+                                        .toplevel()
+                                        .is_some_and(|top| top.wl_surface() == &previous)
+                                        && !crate::minimize::state(window)
+                                            .is_some_and(|state| state.hidden)
+                                })
+                                .cloned();
+                            let serial = SERIAL_COUNTER.next_serial();
+                            state.focus_window(window.as_ref(), serial);
+                            state.refresh_pointer_focus(serial, 0);
+                        }
+                        if state.trace_frames {
+                            eprintln!("nova-seat resumed");
+                        }
+                    }
                 }
             }
         }

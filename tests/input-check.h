@@ -89,6 +89,11 @@ static void check_input(struct wl_display *display, struct wl_surface *surface) 
     key_received = 0;
     stage("restored");
     while (!key_received) assert(wl_display_dispatch(display) >= 0);
+    int enters_before_vt = keyboard_enters;
+    key_received = 0;
+    stage("vt");
+    while (!key_received) assert(wl_display_dispatch(display) >= 0);
+    assert(keyboard_enters > enters_before_vt);
     key_received = 0;
     stage("close");
     while (!key_received) assert(wl_display_dispatch(display) >= 0);
@@ -96,9 +101,9 @@ static void check_input(struct wl_display *display, struct wl_surface *surface) 
     fflush(stdout);
 }
 #else
-static void expect_pixel(Display *host, Window view, unsigned long color) {
+static void expect_pixel_at(Display *host, Window view, int x, int y, unsigned long color) {
     for (int attempt = 0; attempt < 100; ++attempt) {
-        XImage *image = XGetImage(host, view, 265, 224, 1, 1, AllPlanes, ZPixmap);
+        XImage *image = XGetImage(host, view, x, y, 1, 1, AllPlanes, ZPixmap);
         assert(image);
         int correct = (XGetPixel(image, 0, 0) & 0xffffff) == color;
         XDestroyImage(image);
@@ -106,6 +111,10 @@ static void expect_pixel(Display *host, Window view, unsigned long color) {
         usleep(10000);
     }
     assert(!"unexpected framebuffer pixel");
+}
+
+static void expect_pixel(Display *host, Window view, unsigned long color) {
+    expect_pixel_at(host, view, 265, 224, color);
 }
 
 static void check_input(struct wl_display *display, struct wl_surface *surface) {
@@ -116,6 +125,14 @@ static void check_input(struct wl_display *display, struct wl_surface *surface) 
     assert(system("xdotool mousedown 1") == 0);
     while (!down) assert(wl_display_dispatch(display) >= 0);
     assert(wl_display_roundtrip(display) >= 0); // The move request was processed.
+    if (getenv("NOVA_CRASH_DURING_DRAG")) {
+        Display *host = XOpenDisplay(NULL);
+        assert(host);
+        Window view = strtoul(getenv("NOVA_XID"), NULL, 10);
+        assert(system("xdotool mousemove_relative -- 130 110") == 0);
+        expect_pixel_at(host, view, 150, 130, 0x507d87);
+        _exit(0); // Disconnect while the initiating button is still held.
+    }
     assert(system("xdotool mousemove_relative -- 130 110 mouseup 1") == 0);
     while (down) assert(wl_display_dispatch(display) >= 0);
     assert(system("xdotool mousemove_relative -- 8 8") == 0);
@@ -151,13 +168,20 @@ static void check_input(struct wl_display *display, struct wl_surface *surface) 
     xdg_toplevel_set_minimized(test_top);
     assert(wl_display_roundtrip(display) >= 0);
     expect_pixel(host, view, 0x1f2124);
+    char resize_view[96];
+    snprintf(resize_view, sizeof resize_view, "xdotool windowsize --sync %lu 700 500", view);
+    assert(system(resize_view) == 0);
     XWindowAttributes attributes;
     assert(XGetWindowAttributes(host, view, &attributes));
+    assert(attributes.width == 700 && attributes.height == 500);
+    expect_pixel_at(host, view, 33, attributes.height - 22, 0xa7cdfd);
     char click_shelf[128];
     snprintf(click_shelf, sizeof click_shelf, "xdotool mousemove --window %lu 34 %d sleep 0.05 click 1",
              view, attributes.height - 34);
     assert(system(click_shelf) == 0);
     expect_pixel(host, view, 0x507d87);
+    snprintf(resize_view, sizeof resize_view, "xdotool windowsize --sync %lu 800 600", view);
+    assert(system(resize_view) == 0);
     XCloseDisplay(host);
 }
 #endif

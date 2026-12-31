@@ -22,3 +22,5 @@
 * Passed two OVMF boots each for the branded console and desktop images. Desktop testing verified themed wallpaper/cursor scanout, shelf click-to-restore and keyboard input after restoration.
 * Pruned superseded local ISO, VM disk and test payload artifacts, keeping boot logs, current test images and exported screenshots.
 * Added a 200 ms window close fade driven by the existing lifecycle spring. Both renderers retain the last composed surface elements while the window leaves the shelf and input routing immediately. Reduced motion skips the fade. Native VM scanout verified the fade, and the rebuilt desktop ISO passed two OVMF boots.
+* Fixed the Foundation CI nested job by installing X11/Mesa runtime dependencies explicitly, isolating the Xvfb display and reporting compositor startup logs on failure. The corrected workflow passed both jobs.
+* Fixed VT shortcut handling and restored scanout and keyboard focus after returning from a text console. Extended integration coverage for guest VT handoff, client death during a drag and shelf relocation after resizing a nested output.
