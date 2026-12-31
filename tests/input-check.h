@@ -26,7 +26,8 @@ static void motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t x
 static void button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t code, uint32_t state) {
     down = (state == WL_POINTER_BUTTON_STATE_PRESSED);
     if (down) last_press_serial = serial;
-    if (down && code == BTN_LEFT) xdg_toplevel_move(data, seat, serial);
+    if (down && code == BTN_LEFT && !getenv("NOVA_CHECK_MOVE_ISOLATION"))
+        xdg_toplevel_move(data, seat, serial);
     if (down && code == BTN_RIGHT) xdg_toplevel_resize(data, seat, serial, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT);
 }
 static void map(void *data, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size) { close(fd); }
@@ -154,6 +155,68 @@ static void expect_pixel_at(Display *host, Window view, int x, int y, unsigned l
 
 static void expect_pixel(Display *host, Window view, unsigned long color) {
     expect_pixel_at(host, view, 265, 224, color);
+}
+
+struct peer_globals {
+    struct wl_compositor *compositor;
+    struct wl_shm *shm;
+    struct wl_seat *seat;
+    struct xdg_wm_base *shell;
+};
+
+static void peer_global(void *data, struct wl_registry *registry, uint32_t id,
+                        const char *name, uint32_t version) {
+    struct peer_globals *peer = data;
+    if (!strcmp(name, "wl_compositor"))
+        peer->compositor = wl_registry_bind(registry, id, &wl_compositor_interface, 1);
+    if (!strcmp(name, "wl_shm"))
+        peer->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
+    if (!strcmp(name, "wl_seat")) {
+        peer->seat = wl_registry_bind(registry, id, &wl_seat_interface, 1);
+        wl_seat_add_listener(peer->seat, &seat_events, NULL);
+    }
+    if (!strcmp(name, "xdg_wm_base"))
+        peer->shell = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
+}
+
+static void check_move_isolation(struct wl_display *display) {
+    struct wl_display *other = wl_display_connect(NULL);
+    assert(other);
+    struct peer_globals peer = {0};
+    static const struct wl_registry_listener listener = {peer_global, removed};
+    wl_registry_add_listener(wl_display_get_registry(other), &listener, &peer);
+    assert(wl_display_roundtrip(other) >= 0 && peer.compositor && peer.shm && peer.seat && peer.shell);
+    struct wl_surface *surface = wl_compositor_create_surface(peer.compositor);
+    struct xdg_surface *xdg = xdg_wm_base_get_xdg_surface(peer.shell, surface);
+    xdg_surface_add_listener(xdg, &config, NULL);
+    struct xdg_toplevel *window = xdg_surface_get_toplevel(xdg);
+    configured = 0;
+    wl_surface_commit(surface);
+    while (!configured) assert(wl_display_dispatch(other) >= 0);
+    attach_color(peer.shm, surface, 96, 96, 0xffc08465);
+    while (!presented) assert(wl_display_dispatch(other) >= 0);
+
+    Display *host = XOpenDisplay(NULL);
+    assert(host);
+    Window view = strtoul(getenv("NOVA_XID"), NULL, 10);
+    expect_pixel_at(host, view, 116, 18, 0xc08465);
+    assert(system("xdotool search --onlyvisible --name 'nova-linux' windowfocus mousemove --window %1 25 25 mousedown 1") == 0);
+    while (!down) assert(wl_display_dispatch(display) >= 0);
+    assert(last_press_serial);
+    // The serial is live on the seat, but belongs to the first connection's click.
+    xdg_toplevel_move(window, peer.seat, last_press_serial);
+    assert(wl_display_roundtrip(other) >= 0);
+    assert(system("xdotool mousemove_relative -- 40 20 mouseup 1") == 0);
+    while (down) assert(wl_display_dispatch(display) >= 0);
+    assert(local_x == 65 && local_y == 45);
+    expect_pixel_at(host, view, 116, 18, 0xc08465);
+    XCloseDisplay(host);
+    xdg_toplevel_destroy(window);
+    xdg_surface_destroy(xdg);
+    wl_surface_destroy(surface);
+    assert(wl_display_roundtrip(other) >= 0);
+    wl_display_disconnect(other);
+    puts("A live move serial from another Wayland client was rejected.");
 }
 
 static void check_input(struct wl_display *display, struct wl_surface *surface) {

@@ -19,11 +19,12 @@ parser.add_argument("firmware", type=Path, help="combined x86_64 OVMF image")
 parser.add_argument("--desktop", action="store_true", help="also type into the real guest terminal")
 parser.add_argument("--local-cursor", action="store_true", help="verify the user-supplied themed pointer loaded")
 parser.add_argument("--local-wallpaper", action="store_true", help="verify the staged wallpaper and click-to-restore shelf")
+parser.add_argument("--two-apps", action="store_true", help="verify both Foot and Galculator receive input")
 parser.add_argument("--screenshots", type=Path, help="export desktop boot captures as PNG (requires FFmpeg)")
 args = parser.parse_args()
-if (args.screenshots or args.local_cursor or args.local_wallpaper) and not args.desktop:
-    parser.error("--screenshots, --local-cursor and --local-wallpaper require --desktop")
-absolute_pointer = args.local_cursor or args.local_wallpaper
+if (args.screenshots or args.local_cursor or args.local_wallpaper or args.two_apps) and not args.desktop:
+    parser.error("--screenshots, --local-cursor, --local-wallpaper and --two-apps require --desktop")
+absolute_pointer = args.local_cursor or args.local_wallpaper or args.two_apps
 
 
 def key_event(code, down):
@@ -56,6 +57,8 @@ if args.local_cursor:
     credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_LOCAL_CURSOR=1\n"
 if args.local_wallpaper:
     credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_WALLPAPER=1\n"
+if args.two_apps:
+    credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_TWO_APPS=1\n"
 command = [
     "qemu-system-x86_64", "-machine", "q35,i8042=off" if args.desktop else "q35", "-accel", "kvm", "-cpu", "host",
     "-m", "2048", "-smp", "2", "-bios", str(args.firmware.resolve(strict=True)),
@@ -106,6 +109,25 @@ for boot in (1, 2):
                             reply = json.loads(stream.readline())
                             if "error" in reply: raise RuntimeError(reply["error"])
                             if "return" in reply: return reply["return"]
+
+                    def capture(path):
+                        execute("screendump", {"filename": str(path)})
+                        header, dimensions, maximum, pixels = path.read_bytes().split(b"\n", 3)
+                        if header != b"P6" or maximum != b"255":
+                            raise RuntimeError(f"Unexpected QEMU scanout format: {path}")
+                        width, height = map(int, dimensions.split())
+                        return width, height, pixels
+
+                    def click_shelf(x, width, height):
+                        execute("input-send-event", {"events": absolute(
+                            round(32767 * x / width), round(32767 * (height - 34) / height),
+                        )})
+                        for down in (True, False):
+                            execute("input-send-event", {"events": [
+                                {"type": "btn", "data": {"button": "left", "down": down}},
+                            ]})
+                            time.sleep(.05)
+
                     execute("qmp_capabilities")
                     initial_motion = [
                         {"type": "rel", "data": {"axis": "x", "value": 20}},
@@ -118,7 +140,24 @@ for boot in (1, 2):
                         {"type": "btn", "data": {"button": "left", "down": False}},
                     ]})
                     time.sleep(.1)
-                    execute("screendump", {"filename": str(logs / f"terminal-boot-{boot}.ppm")})
+                    width, height, _ = capture(logs / f"terminal-boot-{boot}.ppm")
+                    if args.two_apps:
+                        click_shelf(86, width, height)
+                        time.sleep(.2)
+                        _, _, before = capture(logs / f"calculator-before-boot-{boot}.ppm")
+                        for code, shifted in (("2", False), ("equal", True), ("3", False), ("ret", False)):
+                            events = [key_event(code, True), key_event(code, False)]
+                            if shifted:
+                                events = [key_event("shift", True), *events, key_event("shift", False)]
+                            execute("input-send-event", {"events": events})
+                            time.sleep(.05)
+                        time.sleep(.15)
+                        _, _, after = capture(logs / f"two-apps-boot-{boot}.ppm")
+                        rows = range(3 * (width + width // 2), 3 * width * 200, 3 * width)
+                        if not any(before[row:row + 3 * (width // 2)] != after[row:row + 3 * (width // 2)]
+                                   for row in rows):
+                            raise RuntimeError("Galculator did not visibly respond to input")
+                        click_shelf(34, width, height)
                     if args.local_cursor:
                         # Leave the first window keyboard-focused while moving the
                         # pointer onto the desktop so its default shape is visible.
@@ -131,12 +170,7 @@ for boot in (1, 2):
                             key_event("m", False), key_event("meta_l", False),
                         ]})
                         time.sleep(.4)
-                        minimized = logs / f"shelf-minimized-boot-{boot}.ppm"
-                        execute("screendump", {"filename": str(minimized)})
-                        header, dimensions, maximum, pixels = minimized.read_bytes().split(b"\n", 3)
-                        if header != b"P6" or maximum != b"255":
-                            raise RuntimeError(f"Unexpected QEMU scanout format: {minimized}")
-                        width, height = map(int, dimensions.split())
+                        width, height, pixels = capture(logs / f"shelf-minimized-boot-{boot}.ppm")
                         indicator = 3 * ((height - 22) * width + 33)
                         if pixels[indicator:indicator + 3] != b"\xa7\xcd\xfd":
                             raise RuntimeError(f"Minimized shelf indicator missing: {minimized}")
@@ -144,14 +178,7 @@ for boot in (1, 2):
                         samples = {pixels[i:i + 3] for i in range(row, row + 3 * (width // 2), 3)}
                         if len(samples) < 16:
                             raise RuntimeError(f"Wallpaper did not reach scanout: {minimized}")
-                        execute("input-send-event", {"events": absolute(
-                            round(32767 * 34 / width), round(32767 * (height - 34) / height),
-                        )})
-                        for down in (True, False):
-                            execute("input-send-event", {"events": [
-                                {"type": "btn", "data": {"button": "left", "down": down}},
-                            ]})
-                            time.sleep(.05)
+                        click_shelf(34, width, height)
                         time.sleep(.4)
                         execute("input-send-event", {"events": absolute(25000, 14000)})
                         time.sleep(.1)
@@ -197,7 +224,9 @@ manifest = {
               + (["nova-linux compositor", "Foot terminal", "QMP-typed user-owned proof file"] if args.desktop else [])
               + (["user-provided Xcursor theme loaded"] if args.local_cursor else [])
               + (["local wallpaper scanout", "minimized shelf indicator", "pointer restore and keyboard focus"]
-                 if args.local_wallpaper else []),
+                  if args.local_wallpaper else [])
+              + (["Foot and Galculator mapped together", "Galculator response to keyboard input"]
+                 if args.two_apps else []),
 }
 temporary = logs / "acceptance.json"
 temporary.write_text(json.dumps(manifest, indent=2) + "\n")

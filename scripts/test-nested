@@ -45,6 +45,7 @@ fi
 if [[ ${NOVA_INPUT_TEST:-} == 1 ]]; then
     NOVA_CRASH_DURING_DRAG=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"
     xdotool mouseup 1
+    NOVA_CHECK_MOVE_ISOLATION=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"
 else
     NOVA_CRASH_AFTER_PRESENT=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"
 fi

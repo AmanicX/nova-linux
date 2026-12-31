@@ -15,7 +15,7 @@ use smithay::{
         protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
         Client, DisplayHandle, Resource,
     },
-    utils::{Physical, Serial, Size},
+    utils::{Logical, Physical, Point, Serial, Size},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -169,6 +169,27 @@ impl App {
         self.refresh_pointer_focus(serial, 0);
         self.dirty = true;
     }
+
+    fn initial_window_position(&self, window: &Window) -> Point<i32, Logical> {
+        let mut mapped = self.space.elements();
+        if let Some(first) = mapped.next().filter(|_| mapped.next().is_none()) {
+            if let (Some(bounds), Some(mode)) = (
+                self.space.element_geometry(first),
+                self.output.current_mode(),
+            ) {
+                let x = bounds
+                    .loc
+                    .x
+                    .saturating_add(bounds.size.w)
+                    .saturating_add(16);
+                if x >= 0 && x.saturating_add(window.geometry().size.w) <= mode.size.w {
+                    return (x, 0).into();
+                }
+            }
+        }
+        let offset = 24 * (self.space.elements().len() % 6) as i32;
+        (offset, offset).into()
+    }
 }
 
 impl CompositorHandler for App {
@@ -213,10 +234,9 @@ impl CompositorHandler for App {
                 (None, true) => {
                     let window = Window::new_wayland_window(top.clone());
                     window.on_commit();
-                    let offset = 24 * (self.space.elements().len() % 6) as i32;
                     let first_window = self.space.elements().next().is_none();
-                    self.space
-                        .map_element(window.clone(), (offset, offset), false);
+                    let position = self.initial_window_position(&window);
+                    self.space.map_element(window.clone(), position, false);
                     self.shelf.add(window.clone());
                     if first_window && self.input_enabled {
                         self.focus_window(

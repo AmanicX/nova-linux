@@ -55,7 +55,8 @@ if [[ ${NOVA_EXPECT_DESKTOP:-} == 1 ]]; then
         if pgrep -u nova -x nova-compositor >/dev/null && pgrep -u nova -x foot >/dev/null \
             && grep -q '^nova-window-mapped$' "$session_log" 2>/dev/null; then
             if { [[ ${NOVA_EXPECT_LOCAL_CURSOR:-} != 1 ]] || grep -q '^nova-themed-cursor default$' "$session_log"; } \
-                && { [[ ${NOVA_EXPECT_WALLPAPER:-} != 1 ]] || grep -q '^nova-wallpaper loaded$' "$session_log"; }; then
+                && { [[ ${NOVA_EXPECT_WALLPAPER:-} != 1 ]] || grep -q '^nova-wallpaper loaded$' "$session_log"; } \
+                && { [[ ${NOVA_EXPECT_TWO_APPS:-} != 1 ]] || [[ $(grep -cx 'nova-window-mapped' "$session_log") -ge 2 ]]; }; then
                 break
             fi
         fi
@@ -71,6 +72,10 @@ if [[ ${NOVA_EXPECT_DESKTOP:-} == 1 ]]; then
     if [[ ${NOVA_EXPECT_WALLPAPER:-} == 1 ]]; then
         [[ -f /usr/share/nova-linux/wallpaper.png ]]
         grep '^nova-wallpaper loaded$' "$session_log"
+    fi
+    if [[ ${NOVA_EXPECT_TWO_APPS:-} == 1 ]]; then
+        pgrep -u nova -x galculator
+        [[ $(grep -cx 'nova-window-mapped' "$session_log") -ge 2 ]]
     fi
     echo NOVA_TERMINAL_READY
     for attempt in {1..60}; do

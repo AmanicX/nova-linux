@@ -130,3 +130,11 @@ Background work at the time of this note: a rebuild/two-desktop-boot run, and lo
 * Formatting, default/all-feature Clippy and workspace tests (12/13), nested smoke, private-X input, and profile generation passed. Physical monitors, connector/GPU replacement and a user-facing mode picker remain open.
 * A repeat DRM run passed in `build/drm-test.yk5vqx9u`. The rebuilt desktop ISO passed two OVMF boots with wallpaper, ArcStarry, shelf restore and terminal input. `build/nova-desktop-dev.iso` now points to `build/live-build.WyAKTu9q/nova-live.iso`, SHA-256 `bc5fecb969a3fb6e194c683755f0048331584f04106c37e6459a1c47c02c2a9c`. Boot logs are in `build/live-test.nwz4753l`; PNGs are in `/home/apex/os-demos/live-desktop-live-test.nwz4753l/`.
 * Next: verify move serial isolation across clients before starting the native accelerated output path.
+
+## Two-app desktop and move isolation
+
+* The private-X regression test uses two independent Wayland connections. While the first client holds a pointer grab, the other client's move request is ignored. Framebuffer pixels and pointer motion confirm that the second window stayed put. The existing authorized move and resize tests still pass.
+* The 285-package desktop lock adds Arch's signed Galculator package and its dependencies. The live profile starts Foot and Galculator as separate Wayland clients. Initial placement keeps them side by side when they fit; narrower outputs retain the existing cascade. Each has a shelf button. The console-only profile still has no graphical apps.
+* `scripts/test-live-vm --two-apps` verified both apps on two OVMF boots. Galculator displayed `5` after QMP typed `2+3`, and Foot wrote its proof file after shelf restoration. Boot logs are in `build/live-test.soak7443`; actual scanout PNGs are in `/home/apex/os-demos/live-desktop-live-test.soak7443/`. `build/nova-desktop-dev.iso` points to `build/live-build.IywISlja/nova-live.iso`, SHA-256 `22787ef03a0da071ae8e4abc5dc13513367b73ac744ff1e5a0495090755614b2`.
+* Formatting, default/all-feature workspace Clippy and tests (12/13), nested smoke, private-X input, profile generation, and the DRM guest suite (`build/drm-test.bkfcljok`) passed. Full GTK popup support remains open.
+* Next: bring up a native accelerated output path and retain the tested software fallback.

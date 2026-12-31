@@ -29,7 +29,10 @@ source "$temp/desktop/profiledef.sh"
 [[ ${file_permissions[/usr/bin/nova-compositor]} == 0:0:755 ]]
 cmp LICENSE "$temp/desktop/airootfs/usr/share/licenses/nova-compositor/LICENSE"
 grep -qx foot "$temp/desktop/packages.x86_64"
-grep -q '/usr/bin/nova-compositor --drm -- /usr/bin/foot' "$temp/desktop/airootfs/home/nova/.bash_profile"
+grep -qx galculator "$temp/desktop/packages.x86_64"
+grep -q '/usr/bin/nova-compositor --drm -- /usr/libexec/nova-live-apps' "$temp/desktop/airootfs/home/nova/.bash_profile"
+[[ ${file_permissions[/usr/libexec/nova-live-apps]} == 0:0:755 ]]
+bash -n "$temp/desktop/airootfs/usr/libexec/nova-live-apps"
 if scripts/prepare-live-profile "$temp/invalid" --desktop /nonexistent 2>/dev/null; then
     echo 'Generator accepted a missing desktop binary' >&2
     exit 1

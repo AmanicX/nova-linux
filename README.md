@@ -20,6 +20,8 @@ Opening, closing and minimize/restore share one motion engine across both backen
 
 Use `Super+M` to minimize the focused window toward its button in the bottom-left shelf. Click that button to restore the window, or use `Super+Shift+M` to restore the most recently minimized window. Clients can also minimize through the standard Wayland request.
 
+The graphical live image opens Foot and Galculator together, side by side when they fit. Each window has its own shelf button. Closing one leaves the other running; closing both returns to the live console.
+
 ## Test boot without installing anything
 
 On x86-64 Linux, provide a trusted EFI-capable kernel with initrd, gzip and EFI support. The rootless builder requires rustc with a GNU target/static libc, GRUB EFI modules, GNU findutils, bsdtar, gzip, dosfstools, mtools and xorriso.

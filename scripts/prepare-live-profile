@@ -72,12 +72,32 @@ if [[ -n $desktop_binary ]]; then
     if [[ -n ${NOVA_STAGED_WALLPAPER:-} ]]; then
         install -Dm644 "$NOVA_STAGED_WALLPAPER" "$root/usr/share/nova-linux/wallpaper.png"
     fi
-    printf '%s\n' foot seatd libinput pixman libxkbcommon wayland ttf-dejavu >> "$dest/packages.x86_64"
+    printf '%s\n' foot galculator seatd libinput pixman libxkbcommon wayland ttf-dejavu >> "$dest/packages.x86_64"
+    mkdir -p "$root/usr/libexec"
+    cat > "$root/usr/libexec/nova-live-apps" <<'APPS'
+#!/usr/bin/bash
+/usr/bin/foot &
+terminal=$!
+# Keep Foot first in the shelf and give it initial keyboard focus.
+for ((attempt=0; attempt<100; attempt++)); do
+    grep -qx 'nova-window-mapped' "$HOME/.local/state/nova-session.log" && break
+    kill -0 "$terminal" 2>/dev/null || break
+    sleep .05
+done
+GDK_BACKEND=wayland /usr/bin/galculator &
+calculator=$!
+status=0
+wait "$terminal" || status=$?
+wait "$calculator" || status=$?
+exit "$status"
+APPS
+    chmod 755 "$root/usr/libexec/nova-live-apps"
+    printf 'file_permissions["/usr/libexec/nova-live-apps"]="0:0:755"\n' >> "$dest/profiledef.sh"
     mkdir -p "$root/home/nova"
     cat > "$root/home/nova/.bash_profile" <<'LOGIN'
 if [[ $(tty) == /dev/tty1 && -z ${WAYLAND_DISPLAY:-} ]]; then
     printf 'Starting the nova-linux compositor (software fallback).\n'
-    printf 'Closing the terminal returns to this recovery console.\n'
+    printf 'Closing both apps returns to this recovery console.\n'
     mkdir -p "$HOME/.local/state"
     if [[ -f /usr/share/icons/NovaLocal/index.theme ]]; then
         export XCURSOR_THEME="${XCURSOR_THEME:-NovaLocal}"
@@ -86,7 +106,7 @@ if [[ $(tty) == /dev/tty1 && -z ${WAYLAND_DISPLAY:-} ]]; then
     if [[ -f /usr/share/nova-linux/wallpaper.png ]]; then
         export NOVA_WALLPAPER=/usr/share/nova-linux/wallpaper.png
     fi
-    NOVA_SESSION_EVENTS=1 LIBSEAT_BACKEND=logind /usr/bin/nova-compositor --drm -- /usr/bin/foot >>"$HOME/.local/state/nova-session.log" 2>&1
+    NOVA_SESSION_EVENTS=1 LIBSEAT_BACKEND=logind /usr/bin/nova-compositor --drm -- /usr/libexec/nova-live-apps >"$HOME/.local/state/nova-session.log" 2>&1
     printf 'Compositor stopped. Recovery console is available.\n'
 fi
 LOGIN
