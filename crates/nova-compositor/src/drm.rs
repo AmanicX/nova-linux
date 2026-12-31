@@ -14,6 +14,7 @@ use smithay::{
             dumb::{framebuffer_from_dumb_buffer, DumbFramebuffer},
             DrmDevice, DrmDeviceFd, DrmEvent, DrmSurface, PlaneConfig, PlaneState,
         },
+        input::{ButtonState, Device, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{damage::OutputDamageTracker, pixman::PixmanRenderer, Bind, Color32F},
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
@@ -172,14 +173,30 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(LibinputInputBackend::new(input), move |event, _, app| {
             if trace_input {
-                if let smithay::backend::input::InputEvent::DeviceAdded { ref device } = event {
-                    use smithay::backend::input::Device;
-                    eprintln!("nova-input added {} {}", device.id(), device.name());
-                } else {
-                    eprintln!("nova-input {event:?}");
+                match &event {
+                    InputEvent::DeviceAdded { device } => {
+                        eprintln!("nova-input added {} {}", device.id(), device.name());
+                    }
+                    InputEvent::DeviceRemoved { device } => {
+                        eprintln!("nova-input removed {} {}", device.id(), device.name());
+                    }
+                    _ => eprintln!("nova-input {event:?}"),
                 }
             }
-            app.input(event);
+            // Clients see one logical seat. Unplugging one device must not
+            // release a key or button still held by another device.
+            let seat_changed = match &event {
+                InputEvent::Keyboard { event } => {
+                    event.count() == u32::from(event.state() == KeyState::Pressed)
+                }
+                InputEvent::PointerButton { event } => {
+                    event.seat_button_count() == u32::from(event.state() == ButtonState::Pressed)
+                }
+                _ => true,
+            };
+            if seat_changed {
+                app.input(event);
+            }
         })?;
 
     let seat_event = Rc::new(Cell::new(None));

@@ -7,6 +7,9 @@
 #endif
 static int local_x = -1, local_y = -1, down, key_received, width, height;
 static int keyboard_enters;
+#ifdef NOVA_QMP_TEST
+static int shift_down, modifiers_depressed;
+#endif
 static uint32_t last_press_serial;
 static struct xdg_toplevel *test_top;
 
@@ -33,9 +36,16 @@ static void key_enter(void *data, struct wl_keyboard *k, uint32_t serial, struct
 static void key_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {}
 static void key(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t code, uint32_t state) {
     if (code == KEY_A && state == WL_KEYBOARD_KEY_STATE_PRESSED) key_received = 1;
+#ifdef NOVA_QMP_TEST
+    if (code == KEY_LEFTSHIFT) shift_down = (state == WL_KEYBOARD_KEY_STATE_PRESSED);
+#endif
 }
 static void mods(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t depressed, uint32_t latched,
-                 uint32_t locked, uint32_t group) {}
+                 uint32_t locked, uint32_t group) {
+#ifdef NOVA_QMP_TEST
+    modifiers_depressed = depressed != 0;
+#endif
+}
 static void size(void *data, struct xdg_toplevel *top, int32_t w, int32_t h, struct wl_array *states) {
     width = w;
     height = h;
@@ -94,6 +104,23 @@ static void check_input(struct wl_display *display, struct wl_surface *surface) 
     stage("vt");
     while (!key_received) assert(wl_display_dispatch(display) >= 0);
     assert(keyboard_enters > enters_before_vt);
+    stage("hotplug-grab");
+    while (!down) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    stage("hotplug-unplug");
+    while (down) assert(wl_display_dispatch(display) >= 0);
+    stage("hotplug-return");
+    while (!down) assert(wl_display_dispatch(display) >= 0);
+    assert(wl_display_roundtrip(display) >= 0);
+    stage("hotplug-release");
+    while (down) assert(wl_display_dispatch(display) >= 0);
+    stage("hotplug-shift");
+    while (!shift_down || !modifiers_depressed) assert(wl_display_dispatch(display) >= 0);
+    stage("hotplug-keyboard");
+    while (shift_down || modifiers_depressed) assert(wl_display_dispatch(display) >= 0);
+    key_received = 0;
+    stage("hotplug-type");
+    while (!key_received) assert(wl_display_dispatch(display) >= 0);
     key_received = 0;
     stage("close");
     while (!key_received) assert(wl_display_dispatch(display) >= 0);

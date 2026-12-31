@@ -133,7 +133,8 @@ command = [
     "-cdrom", str(iso), "-boot", "d", "-no-reboot",
     "-drive", f"file={work}/payload.iso,format=raw,media=cdrom,readonly=on",
     "-display", "none", "-vga", "none", "-device", "virtio-vga",
-    "-device", "virtio-mouse-pci", "-device", "virtio-keyboard-pci",
+    "-device", "qemu-xhci,id=usb", "-device", "usb-mouse,id=test-mouse,bus=usb.0",
+    "-device", "usb-kbd,id=test-keyboard,bus=usb.0",
     "-monitor", "none", "-nic", "none", "-serial", f"file:{work}/serial.log",
     "-qmp", f"unix:{work}/qmp.sock,server=on,wait=off",
 ]
@@ -173,6 +174,13 @@ stages = {
                   key("m", False), key("shift", False), key("meta_l", False)],
     "restored": [key("a", True), key("a", False)],
     "vt": [key("a", True), key("a", False)],
+    "hotplug-grab": [button("left", True)],
+    "hotplug-unplug": None,
+    "hotplug-return": [button("left", True)],
+    "hotplug-release": [button("left", False)],
+    "hotplug-shift": [key("shift", True)],
+    "hotplug-keyboard": None,
+    "hotplug-type": [key("a", True), key("a", False)],
     "close": [key("a", True), key("a", False)],
 }
 with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
@@ -234,13 +242,28 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
             if pixels[probe:probe+3] != background:
                 raise RuntimeError("Closed window pixels remain in DRM scanout")
 
-        def wait_for_seat(marker):
+        def wait_for_log(description, condition):
             limit = time.monotonic() + 8
             while vm.poll() is None and time.monotonic() < limit:
-                if marker in (work / "serial.log").read_text(errors="replace").splitlines():
+                if condition((work / "serial.log").read_text(errors="replace").splitlines()):
                     return
                 time.sleep(.05)
-            raise RuntimeError(f"Missing seat event {marker!r}; see {work}/serial.log")
+            raise RuntimeError(f"Missing {description}; see {work}/serial.log")
+
+        def wait_for_seat(marker):
+            wait_for_log(marker, lambda lines: marker in lines)
+
+        def replace_usb_device(name, driver, label, lines):
+            def count_events(entries, action):
+                return sum(line.startswith(f"nova-input {action} ") and line.endswith(f" {label}")
+                           for line in entries)
+
+            added = count_events(lines, "added")
+            removed = count_events(lines, "removed")
+            execute("device_del", {"id": f"test-{name}"})
+            wait_for_log(f"USB {name} removal", lambda entries: count_events(entries, "removed") > removed)
+            execute("device_add", {"driver": driver, "id": f"return-{name}", "bus": "usb.0"})
+            wait_for_log(f"replacement USB {name}", lambda entries: count_events(entries, "added") > added)
 
         sent = set()
         while vm.poll() is None and time.monotonic() < deadline:
@@ -266,6 +289,14 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
                             raise RuntimeError(f"Incorrect {stage} scanout: {pixels} client pixels")
                     if stage == "close":
                         check_close(events)
+                    elif stage == "hotplug-unplug":
+                        replace_usb_device("mouse", "usb-mouse", "QEMU USB Mouse", text.splitlines())
+                    elif stage == "hotplug-keyboard":
+                        replace_usb_device("keyboard", "usb-kbd", "QEMU USB Keyboard", text.splitlines())
+                    elif stage == "hotplug-type":
+                        if count_client_pixels("input-reconnected") != matching:
+                            raise RuntimeError("Window scanout changed during input hotplug")
+                        execute("input-send-event", {"events": events})
                     else:
                         if stage == "vt":
                             execute("input-send-event", {"events": vt_keys("f2")})
@@ -300,6 +331,6 @@ if not offsets or offsets[-1] != 0 or not any(value > 0 for value in offsets):
     raise SystemExit(f"DRM opening did not present intermediate offsets: {work}/serial.log")
 if "nova-close settled" not in trace:
     raise SystemExit(f"DRM close did not settle: {work}/serial.log")
-print("nova-linux DRM passed keyboard, move, resize, minimize, restore, VT handoff and close as uid 1000.", flush=True)
+print("nova-linux DRM passed move, resize, minimize, restore, VT handoff, USB input hotplug and close as uid 1000.", flush=True)
 if args.screenshots:
     print(f"Screenshots: {export_screenshots(work, args.screenshots, 'native-motion')}")
