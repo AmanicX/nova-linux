@@ -131,14 +131,20 @@ impl App {
         if size.w <= 0 || size.h <= 0 {
             return;
         }
-        let previous = self.output.current_mode();
         let mode = Mode { size, refresh: 0 }; // Host presentation interval is unknown.
+        self.set_output_mode(mode);
+    }
+
+    pub fn set_output_mode(&mut self, mode: Mode) {
+        let previous = self.output.current_mode();
         self.output
             .change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
         if let Some(old) = previous.filter(|old| *old != mode) {
             self.output.delete_mode(old);
         }
+        self.cursor.x = self.cursor.x.clamp(0., f64::from(mode.size.w - 1));
+        self.cursor.y = self.cursor.y.clamp(0., f64::from(mode.size.h - 1));
         self.dirty = true;
         self.repaint = true;
     }

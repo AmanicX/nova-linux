@@ -1,5 +1,5 @@
 //! Single-output software fallback bring-up. Device access is mediated by libseat.
-//! Not a hotplug-capable or production session backend yet.
+//! Tracks mode changes on the selected connector; does not switch GPUs or connectors.
 use crate::{
     protocol::{self, App},
     server,
@@ -18,22 +18,28 @@ use smithay::{
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{damage::OutputDamageTracker, pixman::PixmanRenderer, Bind, Color32F},
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
-        udev::primary_gpu,
+        udev::{primary_gpu, UdevBackend, UdevEvent},
     },
     reexports::{
         calloop::EventLoop,
         drm::{
             buffer::Buffer as DrmBuffer,
-            control::{connector, Device as ControlDevice},
+            control::{connector, Device as ControlDevice, Mode, ModeTypeFlags},
         },
         input::Libinput,
         pixman::{FormatCode, Image},
         rustix::fs::OFlags,
         wayland_server::{protocol::wl_callback::WlCallback, Display},
     },
-    utils::{DeviceFd, Rectangle, Transform, SERIAL_COUNTER},
+    utils::{DeviceFd, Physical, Rectangle, Size, Transform, SERIAL_COUNTER},
 };
-use std::{cell::Cell, error::Error, io, rc::Rc, time::Instant};
+use std::{
+    cell::Cell,
+    error::Error,
+    io,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 fn invalid(message: &str) -> io::Error {
     io::Error::other(message)
@@ -82,6 +88,49 @@ impl Buffer {
     }
 }
 
+struct Scanout {
+    mode: Mode,
+    size: Size<i32, Physical>,
+    buffers: [Buffer; 2],
+    image: Image<'static, 'static>,
+    tracker: OutputDamageTracker,
+    index: usize,
+}
+
+impl Scanout {
+    fn new(fd: &DrmDeviceFd, mode: Mode) -> Result<Self, Box<dyn Error>> {
+        let (width, height) = mode.size();
+        let size = (i32::from(width), i32::from(height)).into();
+        Ok(Self {
+            mode,
+            size,
+            buffers: [
+                Buffer::new(fd, width.into(), height.into())?,
+                Buffer::new(fd, width.into(), height.into())?,
+            ],
+            image: Image::new(FormatCode::X8R8G8B8, width.into(), height.into(), true)?,
+            tracker: OutputDamageTracker::new(size, 1., Transform::Normal),
+            index: 0,
+        })
+    }
+
+    fn interval(&self) -> Duration {
+        let mode: smithay::output::Mode = self.mode.into();
+        Duration::from_secs_f64(1000. / f64::from(mode.refresh.max(1_000)))
+    }
+}
+
+fn preferred_mode(info: &connector::Info) -> Option<Mode> {
+    if info.state() != connector::State::Connected {
+        return None;
+    }
+    info.modes()
+        .iter()
+        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+        .or_else(|| info.modes().first())
+        .copied()
+}
+
 fn scanout(surface: &DrmSurface, buffer: &Buffer) -> Result<(), Box<dyn Error>> {
     let size = surface.pending_mode().size();
     let size = (i32::from(size.0), i32::from(size.1)).into();
@@ -119,16 +168,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .filter_map(|handle| device.get_connector(*handle, true).ok())
         .find(|info| info.state() == connector::State::Connected)
         .ok_or_else(|| invalid("no connected output"))?;
-    let mode = connector
-        .modes()
-        .iter()
-        .find(|mode| {
-            mode.mode_type()
-                .contains(smithay::reexports::drm::control::ModeTypeFlags::PREFERRED)
-        })
-        .or_else(|| connector.modes().first())
-        .copied()
-        .ok_or_else(|| invalid("output has no modes"))?;
+    let mode = preferred_mode(&connector).ok_or_else(|| invalid("output has no modes"))?;
     let crtc = connector
         .encoders()
         .iter()
@@ -138,29 +178,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .ok_or_else(|| invalid("output has no usable CRTC"))?;
     let surface = device.create_surface(crtc, mode, &[connector.handle()])?;
     let (width, height) = mode.size();
-    let size = (i32::from(width), i32::from(height)).into();
-    let buffers = [
-        Buffer::new(&fd, u32::from(width), u32::from(height))?,
-        Buffer::new(&fd, u32::from(width), u32::from(height))?,
-    ];
-    let mut image = Image::new(
-        FormatCode::X8R8G8B8,
-        usize::from(width),
-        usize::from(height),
-        true,
-    )?;
+    let mut output = Scanout::new(&fd, mode)?;
+    let mut retired = None;
     let mut renderer = PixmanRenderer::new()?;
     let mut scene = crate::window_scene::WindowScene::default();
-    let mut tracker = OutputDamageTracker::new(size, 1., Transform::Normal);
     let mut display = Display::<App>::new()?;
-    let mut state = App::new(&display.handle(), size)?;
+    let mut state = App::new(&display.handle(), output.size)?;
     smithay::wayland::cursor_shape::CursorShapeManagerState::new::<App>(&display.handle());
     state.software_cursor = true;
     let cursor = crate::cursor::default_pointer();
     let mut cursor_theme = crate::cursor_theme::NamedCursors::new();
-    state
-        .output
-        .change_current_state(Some(mode.into()), None, None, None);
+    state.set_output_mode(mode.into());
     let name = server::attach(&mut display, &events)?;
     let mut input =
         Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
@@ -202,6 +230,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let seat_event = Rc::new(Cell::new(None));
     let seat_callback = seat_event.clone();
     let mut previous_focus = None;
+    let reprobe = Rc::new(Cell::new(false));
+    let reprobe_callback = reprobe.clone();
+    let device_id = device.device_id();
+    events
+        .handle()
+        .insert_source(UdevBackend::new(session.seat())?, move |event, _, _| {
+            if matches!(event, UdevEvent::Changed { device_id: changed } if changed == device_id) {
+                reprobe_callback.set(true);
+            }
+        })?;
     events
         .handle()
         .insert_source(notifier, move |event, _, app| {
@@ -233,22 +271,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     );
     let since = Instant::now();
     let mut pending = false;
-    let mut index = 0;
     let mut callbacks: Vec<WlCallback> = Vec::new();
-    let interval = std::time::Duration::from_secs_f64(
-        1000.
-            / f64::from(
-                state
-                    .output
-                    .current_mode()
-                    .map_or(60_000, |mode| mode.refresh.max(1_000)),
-            ),
-    );
     while state.running {
         if pending || !device.is_active() {
             events.dispatch(None, &mut state)?;
         } else {
-            let timeout = if state.dirty {
+            let timeout = if state.dirty || reprobe.get() {
                 Some(std::time::Duration::ZERO)
             } else {
                 state
@@ -282,7 +310,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     state.dirty = true;
                     state.input_enabled = true;
                     if was_paused {
-                        tracker = OutputDamageTracker::new(size, 1., Transform::Normal);
+                        output.tracker =
+                            OutputDamageTracker::new(output.size, 1., Transform::Normal);
                         if let Some(previous) = previous_focus.take() {
                             let window = state
                                 .space
@@ -312,11 +341,26 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         if std::mem::take(&mut state.dispatch_pending) {
             display.dispatch_clients(&mut state)?;
         }
-        if flipped.replace(false) {
+        if flipped.replace(false) && pending {
             pending = false;
+            retired = None;
             let time = since.elapsed().as_millis() as u32;
             for callback in callbacks.drain(..) {
                 callback.done(time);
+            }
+        }
+        let mut replacement = None;
+        if !pending && device.is_active() && reprobe.replace(false) {
+            match device.get_connector(connector.handle(), true) {
+                Ok(info) => {
+                    if let Some(mode) = preferred_mode(&info).filter(|mode| *mode != output.mode) {
+                        match Scanout::new(&fd, mode) {
+                            Ok(scanout) => replacement = Some(scanout),
+                            Err(error) => eprintln!("nova-output mode allocation failed: {error}"),
+                        }
+                    }
+                }
+                Err(error) => eprintln!("nova-output connector probe failed: {error}"),
             }
         }
         let motion_due = state
@@ -325,13 +369,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         let cursor_due = cursor_theme
             .deadline
             .is_some_and(|deadline| deadline <= Instant::now());
-        if (state.dirty || motion_due || cursor_due) && !pending && device.is_active() {
+        if (state.dirty || motion_due || cursor_due || replacement.is_some())
+            && !pending
+            && device.is_active()
+        {
             state.dirty = false;
-            state.sample_motion(interval);
+            let changing_mode = replacement.is_some();
+            let previous_mode = output.mode;
+            let frame = replacement.as_mut().unwrap_or(&mut output);
+            state.sample_motion(frame.interval());
             state.space.refresh();
             let mut elements =
                 crate::cursor::elements(&state, &mut renderer, &cursor, &mut cursor_theme)?;
-            let size = size.to_logical(1);
+            let size = frame.size.to_logical(1);
             elements.extend(
                 state
                     .shelf
@@ -348,8 +398,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             if let Some(wallpaper) = &state.wallpaper {
                 elements.push(wallpaper.element(&mut renderer, size)?.into());
             }
-            let mut target = renderer.bind(&mut image)?;
-            let result = tracker.render_output(
+            let mut target = renderer.bind(&mut frame.image)?;
+            let result = frame.tracker.render_output(
                 &mut renderer,
                 &mut target,
                 1,
@@ -361,12 +411,43 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             for window in state.shell.toplevel_surfaces() {
                 callbacks.extend(protocol::take_frames(window.wl_surface()));
             }
-            if damaged || surface.commit_pending() {
-                buffers[index].copy(&fd, &image)?;
-                scanout(&surface, &buffers[index])?;
-                index ^= 1;
-                pending = true;
-                if state.trace_frames {
+            if damaged || surface.commit_pending() || changing_mode {
+                frame.buffers[frame.index].copy(&fd, &frame.image)?;
+                let submitted = if changing_mode {
+                    match surface.use_mode(frame.mode) {
+                        Ok(()) => match scanout(&surface, &frame.buffers[frame.index]) {
+                            Ok(()) => true,
+                            Err(error) => {
+                                surface.use_mode(previous_mode)?;
+                                eprintln!("nova-output mode commit failed: {error}");
+                                false
+                            }
+                        },
+                        Err(error) => {
+                            eprintln!("nova-output mode rejected: {error}");
+                            false
+                        }
+                    }
+                } else {
+                    scanout(&surface, &frame.buffers[frame.index])?;
+                    true
+                };
+                frame.index ^= usize::from(submitted);
+                pending = submitted;
+                if let Some(next) = replacement {
+                    if submitted {
+                        state.set_output_mode(next.mode.into());
+                        state.end_drag();
+                        state.refresh_pointer_focus(SERIAL_COUNTER.next_serial(), 0);
+                        eprintln!("nova-output mode {}x{}", next.size.w, next.size.h);
+                        // Keep the old framebuffer alive until this commit reaches scanout.
+                        let previous = std::mem::replace(&mut output, next);
+                        retired = Some(previous);
+                    } else {
+                        state.dirty = true;
+                    }
+                }
+                if state.trace_frames && submitted {
                     eprintln!("nova-present drm-software");
                 }
             } else {
@@ -382,6 +463,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             break;
         }
     }
+    drop(retired);
     if state.client_failed {
         return Err("supervised client failed".into());
     }

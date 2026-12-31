@@ -121,6 +121,18 @@ static void check_input(struct wl_display *display, struct wl_surface *surface) 
     key_received = 0;
     stage("hotplug-type");
     while (!key_received) assert(wl_display_dispatch(display) >= 0);
+    assert(output_width == 1280 && output_height == 800);
+    int enters_before_modeset = keyboard_enters;
+    xdg_toplevel_set_minimized(test_top);
+    assert(wl_display_roundtrip(display) >= 0);
+    stage("mode-switch");
+    while (output_width != 1024 || output_height != 768)
+        assert(wl_display_dispatch(display) >= 0);
+    stage("mode-minimized");
+    while (keyboard_enters <= enters_before_modeset) assert(wl_display_dispatch(display) >= 0);
+    key_received = 0;
+    stage("mode-restored");
+    while (!key_received) assert(wl_display_dispatch(display) >= 0);
     key_received = 0;
     stage("close");
     while (!key_received) assert(wl_display_dispatch(display) >= 0);

@@ -15,6 +15,23 @@ static struct wl_seat *seat;
 static int configured, presented, entered;
 static uint32_t capabilities;
 
+#ifdef NOVA_QMP_TEST
+static int output_width, output_height;
+static void output_geometry(void *data, struct wl_output *o, int32_t x, int32_t y,
+                            int32_t w, int32_t h, int32_t subpixel, const char *make,
+                            const char *model, int32_t transform) {}
+static void output_mode(void *data, struct wl_output *o, uint32_t flags, int32_t w,
+                        int32_t h, int32_t refresh) {
+    if (flags & WL_OUTPUT_MODE_CURRENT) {
+        output_width = w;
+        output_height = h;
+    }
+}
+static const struct wl_output_listener output_events = {
+    .geometry = output_geometry, .mode = output_mode,
+};
+#endif
+
 static void caps(void *data, struct wl_seat *s, uint32_t flags) { capabilities = flags; }
 static const struct wl_seat_listener seat_events = {.capabilities = caps};
 static void enter(void *data, struct wl_surface *s, struct wl_output *o) { entered = (o == output); }
@@ -29,8 +46,12 @@ static void global(void *data, struct wl_registry *registry, uint32_t id,
         shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
     if (!strcmp(name, "xdg_wm_base"))
         shell = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
-    if (!strcmp(name, "wl_output"))
+    if (!strcmp(name, "wl_output")) {
         output = wl_registry_bind(registry, id, &wl_output_interface, 1);
+#ifdef NOVA_QMP_TEST
+        wl_output_add_listener(output, &output_events, NULL);
+#endif
+    }
     if (!strcmp(name, "wl_seat")) {
         seat = wl_registry_bind(registry, id, &wl_seat_interface, 1);
         wl_seat_add_listener(seat, &seat_events, NULL);

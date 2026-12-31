@@ -8,6 +8,7 @@ import re
 import shutil
 import json
 import socket
+import struct
 import subprocess as sp
 import tempfile
 import time
@@ -49,6 +50,7 @@ for binary in ("compositor", "client"):
             shutil.copy2(source, payload / "lib" / source.name)
 shutil.copytree("/usr/share/X11/xkb", payload / "xkb", symlinks=False)
 shutil.copytree("/usr/share/libinput", payload / "libinput", symlinks=False)
+
 (payload / "clients").write_text("""#!/usr/bin/bash
 set -euo pipefail
 for attempt in 1; do
@@ -133,6 +135,7 @@ command = [
     "-cdrom", str(iso), "-boot", "d", "-no-reboot",
     "-drive", f"file={work}/payload.iso,format=raw,media=cdrom,readonly=on",
     "-display", "none", "-vga", "none", "-device", "virtio-vga",
+    "-vnc", f"unix:{work}/display.sock",
     "-device", "qemu-xhci,id=usb", "-device", "usb-mouse,id=test-mouse,bus=usb.0",
     "-device", "usb-kbd,id=test-keyboard,bus=usb.0",
     "-monitor", "none", "-nic", "none", "-serial", f"file:{work}/serial.log",
@@ -146,6 +149,10 @@ for key, text in credentials.items():
 def relative(x, y):
     return [{"type": "rel", "data": {"axis": axis, "value": value}} for axis, value in (("x", x), ("y", y))]
 
+def absolute(x, y):
+    return [{"type": "abs", "data": {"axis": axis, "value": value}} for axis, value in (("x", x), ("y", y))]
+
+
 
 def button(name, down):
     return {"type": "btn", "data": {"button": name, "down": down}}
@@ -158,6 +165,33 @@ def key(code, down):
 def vt_keys(function_key):
     keys = ("ctrl", "alt", function_key)
     return [key(code, True) for code in keys] + [key(code, False) for code in reversed(keys)]
+
+
+def request_display_size(client, width, height):
+    # RFB 3.8 on a private Unix socket. SetDesktopSize feeds the virtio GPU's
+    # normal display-info path, so the guest receives a real connector change.
+    client.settimeout(5)
+    client.connect(str(work / "display.sock"))
+    with client.makefile("rb") as reply:
+        version = b"RFB 003.008\n"
+        if reply.read(len(version)) != version:
+            raise RuntimeError("Expected RFB 3.8")
+        client.sendall(version)
+        count = int.from_bytes(reply.read(1), "big")
+        if b"\x01" not in reply.read(count):
+            raise RuntimeError("Private VNC socket did not offer no-auth security")
+        client.sendall(b"\x01")
+        if reply.read(4) != b"\0" * 4:
+            raise RuntimeError("Private VNC handshake failed")
+        client.sendall(b"\x01")  # Shared connection.
+        info = reply.read(24)
+        reply.read(int.from_bytes(info[20:24], "big"))
+        # Message 251: one screen at (0, 0) with no flags.
+        client.sendall(struct.pack(">BBHHBBIHHHHI", 251, 0, width, height, 1, 0,
+                                   0, 0, 0, width, height, 0))
+        response = reply.read(36)
+        if response[:8] != b"\0\0\0\x01\0\x01\0\x04":
+            raise RuntimeError("QEMU VNC did not acknowledge forwarding the resize")
 
 
 stages = {
@@ -181,9 +215,12 @@ stages = {
     "hotplug-shift": [key("shift", True)],
     "hotplug-keyboard": None,
     "hotplug-type": [key("a", True), key("a", False)],
+    "mode-switch": None,
+    "mode-minimized": None,
+    "mode-restored": [key("a", True), key("a", False)],
     "close": [key("a", True), key("a", False)],
 }
-with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
+with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp, socket.socket(socket.AF_UNIX) as vnc:
     deadline = time.monotonic() + 180
     try:
         while not (work / "qmp.sock").exists() and vm.poll() is None:
@@ -217,6 +254,15 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
             _, pixels = capture(name)
             return sum(pixels[i:i+3] == b"\x50\x7d\x87" for i in range(0, len(pixels), 3))
 
+        def window_bounds(pixels, width):
+            points = [(index % width, index // width)
+                      for index in range(len(pixels) // 3)
+                      if pixels[3 * index:3 * index + 3] == b"\x50\x7d\x87"]
+            if not points:
+                raise RuntimeError("Restored window missing from scanout")
+            x, y = zip(*points, strict=True)
+            return min(x), min(y), max(x), max(y)
+
         def check_close(events):
             width, pixels = capture("before-close")
             fill = b"\x50\x7d\x87"
@@ -226,7 +272,7 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
                 raise RuntimeError("Close scanout probe is outside the client")
             # Use the same location before restore: Pixman and GLES round the
             # solid clear color differently.
-            background = (work / "minimized.ppm").read_bytes().split(b"\n", 3)[3][probe:probe+3]
+            background = (work / "mode-minimized.ppm").read_bytes().split(b"\n", 3)[3][probe:probe+3]
             execute("input-send-event", {"events": events})
             for _ in range(20):
                 _, pixels = capture("closing")
@@ -297,6 +343,40 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
                         if count_client_pixels("input-reconnected") != matching:
                             raise RuntimeError("Window scanout changed during input hotplug")
                         execute("input-send-event", {"events": events})
+                    elif stage == "mode-switch":
+                        request_display_size(vnc, 1024, 768)
+                        wait_for_log("advertised 1024x768 mode", lambda lines: "nova-output mode 1024x768" in lines)
+                    elif stage == "mode-minimized":
+                        for _ in range(20):
+                            width, pixels = capture("mode-minimized")
+                            height = len(pixels) // (width * 3)
+                            if (width, height) == (1024, 768):
+                                break
+                            time.sleep(.05)
+                        else:
+                            raise RuntimeError(f"Expected 1024x768 scanout, got {width}x{height}")
+                        indicator = 3 * ((height - 22) * width + 33)
+                        if pixels[indicator:indicator+3] != b"\xa7\xcd\xfd":
+                            raise RuntimeError("Minimized shelf button missing after modeset")
+                        execute("device_add", {"driver": "usb-tablet", "id": "mode-tablet", "bus": "usb.0"})
+                        wait_for_log("USB tablet", lambda lines: any(
+                            line.startswith("nova-input added ") and line.endswith(" QEMU USB Tablet")
+                            for line in lines))
+                        execute("input-send-event", {"events": absolute(
+                            round(32767 * 34 / width), round(32767 * (height - 34) / height),
+                        )})
+                        for down in (True, False):
+                            execute("input-send-event", {"events": [button("left", down)]})
+                            time.sleep(.05)
+                    elif stage == "mode-restored":
+                        time.sleep(.38)
+                        # The pointer was moved away from the window onto the shelf.
+                        # Compare the exact window bounds without counting cursor occlusion.
+                        width, pixels = capture(stage)
+                        _, dimensions, _, before = (work / "restored.ppm").read_bytes().split(b"\n", 3)
+                        if window_bounds(pixels, width) != window_bounds(before, int(dimensions.split()[0])):
+                            raise RuntimeError("Restored window moved or resized after modeset")
+                        execute("input-send-event", {"events": events})
                     else:
                         if stage == "vt":
                             execute("input-send-event", {"events": vt_keys("f2")})
@@ -331,6 +411,6 @@ if not offsets or offsets[-1] != 0 or not any(value > 0 for value in offsets):
     raise SystemExit(f"DRM opening did not present intermediate offsets: {work}/serial.log")
 if "nova-close settled" not in trace:
     raise SystemExit(f"DRM close did not settle: {work}/serial.log")
-print("nova-linux DRM passed move, resize, minimize, restore, VT handoff, USB input hotplug and close as uid 1000.", flush=True)
+print("nova-linux DRM passed live modeset, window motion, VT handoff and USB hotplug as uid 1000.", flush=True)
 if args.screenshots:
     print(f"Screenshots: {export_screenshots(work, args.screenshots, 'native-motion')}")
