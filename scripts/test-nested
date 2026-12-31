@@ -31,8 +31,10 @@ done
 socket=$(sed -n 's/^WAYLAND_DISPLAY=//p' "$work/server.log")
 [[ -n $socket ]] || { echo 'Server did not publish a socket' >&2; exit 1; }
 if [[ ${NOVA_INPUT_TEST:-} == 1 ]]; then
-    NOVA_XID=$(xdotool search --onlyvisible --name 'Nova OS' | head -1)
+    NOVA_XID=$(xdotool search --onlyvisible --name 'nova-linux' | head -1)
     export NOVA_XID
+    xdotool windowsize --sync "$NOVA_XID" 800 600
+    xdotool windowmove --sync "$NOVA_XID" 0 0
 fi
 NOVA_CRASH_AFTER_PRESENT=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"
 for attempt in 1 2; do NOVA_CHECK_OPENING=1 WAYLAND_DISPLAY=$socket timeout 10 "$work/client"; done

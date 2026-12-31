@@ -1,4 +1,4 @@
-//! PID 1 of the disposable firmware/boot-path probe, not the Nova live init.
+//! PID 1 of the disposable firmware/boot-path probe; the live image uses systemd.
 use std::{
     ffi::{c_char, c_int, c_ulong, c_void, CStr},
     fs,
@@ -40,7 +40,7 @@ fn main() -> io::Result<()> {
     mount_guest_fs(c"proc", c"/proc")?;
     mount_guest_fs(c"sysfs", c"/sys")?;
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")?;
-    println!("Nova OS boot-path probe; kernel {}", kernel.trim());
+    println!("nova-linux boot-path probe; kernel {}", kernel.trim());
     if fs::metadata("/sys/firmware/efi").is_ok() {
         println!("NOVA_BOOT_OK uefi");
     } else {

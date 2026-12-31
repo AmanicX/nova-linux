@@ -1,6 +1,6 @@
-# Nova OS
+# nova-linux
 
-A Linux desktop operating system in early bring-up. A systemd live-console ISO now passes two UEFI VM boots, including an unprivileged login and DHCP/DNS. The custom Rust Wayland compositor runs nested and has an experimental direct DRM software fallback. There is no installable, production-ready Nova desktop yet.
+A Linux desktop operating system in early bring-up. Development images boot in UEFI VMs with an unprivileged login and DHCP/DNS. The custom Rust Wayland compositor runs nested or on a single DRM output with software rendering. There is no installer yet.
 
 ## Try the compositor
 
@@ -16,9 +16,9 @@ The last command opens a host window and prints its new `WAYLAND_DISPLAY`. Set t
 
 `scripts/test-input` additionally needs Xvfb, xauth, xdotool and X11 development headers. All synthetic input stays inside its private virtual X server. It checks keyboard focus, xdg move/resize, stale serial rejection, actual rendered pixels and idle frame submissions.
 
-Nova's shared opening motion runs on both the nested and native backends. Launch the compositor with `NOVA_REDUCED_MOTION=1` to skip it. This is a compositor preference override; there is no Settings UI for it yet.
+Opening and minimize/restore share one motion engine across both backends. Launch the compositor with `NOVA_REDUCED_MOTION=1` to skip the transitions. There is no Settings UI for this preference yet.
 
-Use `Super+M` to minimize the focused window and `Super+Shift+M` to restore the most recently minimized window. Clients can also minimize through the standard Wayland request. The fallback animation travels toward the bottom edge until a shell supplies an application icon.
+Use `Super+M` to minimize the focused window toward its button in the bottom-left shelf. Click that button to restore the window, or use `Super+Shift+M` to restore the most recently minimized window. Clients can also minimize through the standard Wayland request.
 
 ## Test boot without installing anything
 
@@ -52,13 +52,15 @@ scripts/test-drm-vm /path/to/nova-console-dev.iso /path/to/combined-OVMF.fd
 
 After building a compositor-enabled image, `scripts/test-live-vm --desktop --screenshots "$HOME/os-demos" IMAGE FIRMWARE` types into the guest's Foot terminal on two independent boots and exports their scanout captures. `scripts/test-drm-vm --screenshots "$HOME/os-demos" CONSOLE_IMAGE FIRMWARE` exports native test-window captures using the console-only image. PNG export uses FFmpeg and creates a separate folder per run.
 
-### Personal cursor theme
+### Local wallpaper and cursor theme
 
-For a local graphical ISO, pass `NOVA_CURSOR_ARCHIVE=/path/to/xcursor-theme.zip` to `scripts/build-live-vm` along with the compositor binary. The builder extracts raster data into a private build directory and enables the theme for Nova and its clients. It does not install a theme on the host or add the artwork to source control. `scripts/test-live-vm --desktop --local-cursor` checks for the themed pointer in the guest. The bundled development default remains available when no archive is provided; distribute a third-party cursor only after checking its license.
+Set `NOVA_WALLPAPER=/path/to/wallpaper.png` and `NOVA_CURSOR_ARCHIVE=/path/to/xcursor-theme.zip` when running `scripts/build-live-vm` with a compositor binary. These optional assets are copied into the local image. The compositor center-crops the PNG to fill the output, and uses its solid background when no PNG is supplied or it cannot be decoded. You can also set `NOVA_WALLPAPER` when launching the nested compositor directly. Keep personal artwork out of source control and public images unless you have redistribution rights.
 
-The first two require QEMU with KVM and OVMF. The native compositor test also needs libseat, libinput, libudev, Pixman development files and QEMU's virtio-vga/gpu modules. It supplies compiled compositor/client binaries and runtime libraries on a **separate read-only test ISO**, not as an installed Nova package. Device access in the guest uses libseat/logind as `nova`; software rendering is intentional for initial KMS bring-up.
+Pass `--desktop --local-cursor --local-wallpaper` to `scripts/test-live-vm` to verify the themed pointer, wallpaper scanout and shelf restoration. Add `--screenshots "$HOME/os-demos"` to export the guest captures.
 
-If the VM/X tools are absent on this Arch host, `scripts/prepare-test-tools` extracts signature-checked official packages under ignored `build/test-tools/`. Use the environment exports it prints, including `QEMU_MODULE_DIR`; nothing is installed into `/usr`. This test convenience is not a Nova package provider or general-purpose package manager.
+The live and DRM tests require QEMU with KVM and OVMF. The DRM test also needs libseat, libinput, libudev, Pixman development files and QEMU's virtio-vga/gpu modules. It supplies compositor/client binaries and runtime libraries on a separate read-only test ISO. Device access in the guest uses libseat/logind as `nova`.
+
+If the VM/X tools are absent on this Arch host, `scripts/prepare-test-tools` extracts signature-checked official packages under ignored `build/test-tools/`. Use the environment exports it prints, including `QEMU_MODULE_DIR`; nothing is installed into `/usr`.
 
 ## Continue development
 

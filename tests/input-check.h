@@ -108,7 +108,7 @@ static void expect_pixel(Display *host, Window view, unsigned long color) {
 static void check_input(struct wl_display *display, struct wl_surface *surface) {
     xdg_toplevel_move(test_top, seat, 0); // No pressed-button grab: must be ignored.
     assert(wl_display_roundtrip(display) >= 0);
-    assert(system("xdotool search --onlyvisible --name 'Nova OS' windowfocus mousemove --window %1 25 25") == 0);
+    assert(system("xdotool search --onlyvisible --name 'nova-linux' windowfocus mousemove --window %1 25 25") == 0);
     while (local_x != 25 || local_y != 25) assert(wl_display_dispatch(display) >= 0);
     assert(system("xdotool mousedown 1") == 0);
     while (!down) assert(wl_display_dispatch(display) >= 0);
@@ -144,6 +144,16 @@ static void check_input(struct wl_display *display, struct wl_surface *surface) 
     assert(wl_display_roundtrip(display) >= 0);
     expect_pixel(host, view, 0x1f2124);
     assert(system("xdotool key Super_L+Shift_L+m") == 0);
+    expect_pixel(host, view, 0x507d87);
+    xdg_toplevel_set_minimized(test_top);
+    assert(wl_display_roundtrip(display) >= 0);
+    expect_pixel(host, view, 0x1f2124);
+    XWindowAttributes attributes;
+    assert(XGetWindowAttributes(host, view, &attributes));
+    char click_shelf[128];
+    snprintf(click_shelf, sizeof click_shelf, "xdotool mousemove --window %lu 34 %d sleep 0.05 click 1",
+             view, attributes.height - 34);
+    assert(system(click_shelf) == 0);
     expect_pixel(host, view, 0x507d87);
     XCloseDisplay(host);
 }

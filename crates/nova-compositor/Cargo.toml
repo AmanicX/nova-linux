@@ -9,5 +9,6 @@ drm = ["smithay/backend_drm", "smithay/backend_udev", "smithay/backend_libinput"
 
 [dependencies]
 nova-motion = { path = "../nova-motion" }
+png = "=0.17.16"
 smithay = { version = "=0.7.0", default-features = false, features = ["backend_winit", "wayland_frontend", "renderer_gl", "desktop"] }
 xcursor = { version = "=0.3.12", optional = true }

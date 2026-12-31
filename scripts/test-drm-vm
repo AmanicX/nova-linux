@@ -15,7 +15,7 @@ from demo_images import export_screenshots
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("iso", type=Path, help="Nova console-only ISO (without an auto-started compositor)")
+parser.add_argument("iso", type=Path, help="nova-linux console-only ISO (without an auto-started compositor)")
 parser.add_argument("firmware", type=Path, help="combined x86_64 OVMF image")
 parser.add_argument("--screenshots", type=Path, help="export verified scanout captures as PNG (requires FFmpeg)")
 parser.add_argument("--cursor-archive", type=Path, help="test a local Xcursor ZIP without rebuilding the console ISO")
@@ -76,7 +76,7 @@ systemctl poweroff --no-block
 """)
 credentials = {
     "systemd.extra-unit.mnt-native.mount": """[Unit]
-Description=Read-only Nova test payload
+Description=Read-only nova-linux test payload
 [Mount]
 What=/dev/disk/by-label/NOVA_NATIVE
 Where=/mnt/native
@@ -84,7 +84,7 @@ Type=iso9660
 Options=ro
 """,
     "systemd.extra-unit.nova-native.service": """[Unit]
-Description=Nova native DRM acceptance session
+Description=nova-linux native DRM acceptance session
 Requires=mnt-native.mount
 After=mnt-native.mount systemd-user-sessions.service
 Conflicts=getty@tty1.service
@@ -106,7 +106,7 @@ ExecStart=/mnt/native/lib/ld-linux-x86-64.so.2 --library-path /mnt/native/lib /m
 TimeoutStartSec=30
 """,
     "systemd.extra-unit.nova-drm-check.service": """[Unit]
-Description=Nova DRM guest checker
+Description=nova-linux DRM guest checker
 Requires=mnt-native.mount
 After=mnt-native.mount getty@tty1.service
 [Service]
@@ -236,6 +236,6 @@ if args.cursor_archive and "nova-themed-cursor default" not in trace:
 offsets = [int(line.split("=")[1]) for line in trace if line.startswith("nova-opening offset=")]
 if not offsets or offsets[-1] != 0 or not any(value > 0 for value in offsets):
     raise SystemExit(f"DRM opening did not present intermediate offsets: {work}/serial.log")
-print("Nova owned the guest DRM output as uid 1000; native keyboard, move, resize, minimize and restore passed.", flush=True)
+print("nova-linux owned the guest DRM output as uid 1000; native keyboard, move, resize, minimize and restore passed.", flush=True)
 if args.screenshots:
     print(f"Screenshots: {export_screenshots(work, args.screenshots, 'native-motion')}")

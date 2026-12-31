@@ -11,14 +11,21 @@ mod minimize;
 mod protocol;
 mod selection;
 mod server;
+mod shelf;
 #[cfg(test)]
 mod tests;
+mod wallpaper;
 mod window_motion;
 
 use protocol::App;
 use smithay::{
     backend::{
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer, Color32F},
+        renderer::{
+            damage::OutputDamageTracker,
+            element::{memory::MemoryRenderBufferRenderElement, render_elements},
+            gles::GlesRenderer,
+            Color32F,
+        },
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     reexports::{calloop::EventLoop, wayland_server::Display, winit::window::Window},
@@ -28,6 +35,12 @@ use std::{
     error::Error,
     time::{Duration, Instant},
 };
+
+render_elements! {
+    NestedElement<=GlesRenderer>;
+    Window=window_motion::WindowElement<GlesRenderer>,
+    Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
+}
 
 fn present(
     backend: &mut WinitGraphicsBackend<GlesRenderer>,
@@ -46,7 +59,22 @@ fn present(
         backend.buffer_age().unwrap_or(0)
     };
     let (renderer, mut target) = backend.bind()?;
-    let elements = state.window_elements(renderer);
+    let size = size.to_logical(1);
+    let mut elements: Vec<_> = state
+        .shelf
+        .elements(renderer, size)?
+        .into_iter()
+        .map(NestedElement::from)
+        .collect();
+    elements.extend(
+        state
+            .window_elements(renderer)
+            .into_iter()
+            .map(NestedElement::from),
+    );
+    if let Some(wallpaper) = &state.wallpaper {
+        elements.push(wallpaper.element(renderer, size)?.into());
+    }
     let result = tracker.render_output(
         renderer,
         &mut target,
@@ -77,7 +105,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut display = Display::new()?;
     let mut events = EventLoop::<App>::try_new()?;
     let (mut backend, input) = winit::init_from_attributes::<GlesRenderer>(
-        Window::default_attributes().with_title("Nova OS · nested compositor"),
+        Window::default_attributes().with_title("nova-linux · nested compositor"),
     )?;
     let mut state = App::new(&display.handle(), backend.window_size())?;
     let mut tracker = OutputDamageTracker::new(backend.window_size(), 1., Transform::Flipped180);

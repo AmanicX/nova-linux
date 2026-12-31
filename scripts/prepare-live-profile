@@ -26,10 +26,10 @@ printf '[Unit]\nConditionPathExists=!/run/archiso/bootmnt\n' \
 mkdir -p "$etc/systemd/system-generators"
 ln -s /dev/null "$etc/systemd/system-generators/systemd-gpt-auto-generator"
 cat > "$dest/profiledef.sh" <<'PROFILE'
-iso_name=nova-dev
-iso_label=NOVA_DEV
-iso_publisher='Nova OS contributors'
-iso_application='Nova OS development live console'
+iso_name=nova-linux
+iso_label=nova-linux
+iso_publisher='nova-linux contributors'
+iso_application='nova-linux development live image'
 iso_version=0.1
 install_dir=nova
 arch=x86_64
@@ -40,8 +40,15 @@ airootfs_image_tool_options=(-zlzma,109 -E ztailpacking)
 file_permissions=()
 PROFILE
 printf '%s\n' base linux linux-firmware mkinitcpio mkinitcpio-archiso networkmanager > "$dest/packages.x86_64"
-printf 'nova-live\n' > "$etc/hostname"
-printf 'Nova OS development live console (Arch bootstrap)\\n\\l\n' > "$etc/issue"
+printf 'nova-linux\n' > "$etc/hostname"
+printf 'nova-linux development live console (Arch bootstrap)\\n\\l\n' > "$etc/issue"
+cat > "$etc/os-release" <<'RELEASE'
+NAME=nova-linux
+PRETTY_NAME="nova-linux development"
+ID=nova-linux
+ID_LIKE=arch
+HOME_URL="https://github.com/AmanicX/nova-linux"
+RELEASE
 printf 'u nova 1000 "Live user" /home/nova /bin/bash\n' > "$etc/sysusers.d/nova-live.conf"
 printf 'd /home/nova 0700 nova nova -\n' > "$etc/tmpfiles.d/nova-live.conf"
 cat > "$etc/systemd/system/getty@tty1.service.d/live.conf" <<'GETTY'
@@ -62,21 +69,27 @@ if [[ -n $desktop_binary ]]; then
         mkdir -p "$icon_dir"
         cp -r "$NOVA_STAGED_CURSOR_THEME"/{index.theme,cursors} "$icon_dir/"
     fi
+    if [[ -n ${NOVA_STAGED_WALLPAPER:-} ]]; then
+        install -Dm644 "$NOVA_STAGED_WALLPAPER" "$root/usr/share/nova-linux/wallpaper.png"
+    fi
     printf '%s\n' foot seatd libinput pixman libxkbcommon wayland ttf-dejavu >> "$dest/packages.x86_64"
     mkdir -p "$root/home/nova"
     cat > "$root/home/nova/.bash_profile" <<'LOGIN'
 if [[ $(tty) == /dev/tty1 && -z ${WAYLAND_DISPLAY:-} ]]; then
-    printf 'Starting the Nova development compositor (software fallback).\n'
+    printf 'Starting the nova-linux compositor (software fallback).\n'
     printf 'Closing the terminal returns to this recovery console.\n'
     mkdir -p "$HOME/.local/state"
     if [[ -f /usr/share/icons/NovaLocal/index.theme ]]; then
         export XCURSOR_THEME="${XCURSOR_THEME:-NovaLocal}"
         export XCURSOR_SIZE="${XCURSOR_SIZE:-32}"
     fi
+    if [[ -f /usr/share/nova-linux/wallpaper.png ]]; then
+        export NOVA_WALLPAPER=/usr/share/nova-linux/wallpaper.png
+    fi
     NOVA_SESSION_EVENTS=1 LIBSEAT_BACKEND=logind /usr/bin/nova-compositor --drm -- /usr/bin/foot >>"$HOME/.local/state/nova-session.log" 2>&1
     printf 'Compositor stopped. Recovery console is available.\n'
 fi
 LOGIN
 fi
-sed -i 's/menuentry "Arch Linux (/menuentry "Nova OS development (/' "$dest/grub/grub.cfg"
+sed -i 's/menuentry "Arch Linux (/menuentry "nova-linux development (/' "$dest/grub/grub.cfg"
 echo "Prepared $dest for mkarchiso in a disposable Arch builder VM."

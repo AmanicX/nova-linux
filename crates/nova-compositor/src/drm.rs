@@ -207,7 +207,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     println!("WAYLAND_DISPLAY={}", name.to_string_lossy());
     server::launch_client(name, &events)?;
     eprintln!(
-        "Nova DRM software fallback: {} {:?} {}x{}; one output",
+        "nova-linux DRM software fallback: {} {:?} {}x{}; one output",
         path.display(),
         connector.interface(),
         width,
@@ -284,12 +284,23 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             state.space.refresh();
             let mut elements =
                 crate::cursor::elements(&state, &mut renderer, &cursor, &mut cursor_theme)?;
+            let size = size.to_logical(1);
+            elements.extend(
+                state
+                    .shelf
+                    .elements(&mut renderer, size)?
+                    .into_iter()
+                    .map(crate::cursor::NativeElement::from),
+            );
             elements.extend(
                 state
                     .window_elements(&mut renderer)
                     .into_iter()
                     .map(crate::cursor::NativeElement::from),
             );
+            if let Some(wallpaper) = &state.wallpaper {
+                elements.push(wallpaper.element(&mut renderer, size)?.into());
+            }
             let mut target = renderer.bind(&mut image)?;
             let result = tracker.render_output(
                 &mut renderer,

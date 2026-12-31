@@ -1,6 +1,6 @@
 # Native design contract (proposed)
 
-The desktop is a working surface: the active document receives the strongest contrast. Keep workspace navigation stable while clients come and go. Native Nova's workspace rail shows the current workspace and its windows together; users can navigate it by keyboard without opening an overview.
+The desktop is a working surface: the active document receives the strongest contrast. Keep workspace navigation stable while clients come and go. The planned workspace rail shows the current workspace and its windows together; users can navigate it by keyboard without opening an overview.
 
 | Semantic token | Charcoal | Cream |
 |---|---|---|

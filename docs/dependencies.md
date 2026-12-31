@@ -9,11 +9,12 @@ The workspace lock pins exact Rust versions. These selected native Linux depende
 | input | 0.9.1 | MIT | 1.63 |
 | libseat | 0.2.4 | MIT | Not declared |
 | pixman | 0.2.1 | MIT | 1.65 |
+| png | 0.17.16 | MIT OR Apache-2.0 | 1.57 |
 | udev | 0.9.3 | MIT | Not declared |
 | wayland-server | 0.31.14 | MIT | 1.71 |
 | winit | 0.30.13 | Apache-2.0 | 1.70 |
 
-These are **crate** licenses, not blanket licenses for the linked Linux libraries, firmware, GRUB, fonts, terminal or complete image. Preserve dynamic library/source obligations and every installed package's notices. First-party compositor code adapting Smithay's minimal example retains its upstream MIT notice in `licenses/Smithay-MIT.txt`; the integrated image carries Nova's own MIT license.
+These are **crate** licenses, not blanket licenses for the linked Linux libraries, firmware, GRUB, fonts, terminal or complete image. Preserve dynamic library/source obligations and every installed package's notices. First-party compositor code adapting Smithay's minimal example retains its upstream MIT notice in `licenses/Smithay-MIT.txt`; the integrated image carries the nova-linux MIT license.
 
 Smithay default features remain disabled. Nested builds enable Winit, GLES, Wayland frontend and desktop primitives. `drm` additionally enables Smithay's DRM, udev, libinput, libseat and Pixman paths. Native VM bring-up intentionally uses the software path and does not yet request GBM/Vulkan.
 

@@ -1,4 +1,4 @@
-# Nova OS architecture
+# nova-linux architecture
 
 **Target:** x86-64 UEFI first. The shipping session will be a Wayland server, not an application running inside another desktop. During bring-up, run that server nested so that protocol and rendering failures leave the developer's session usable.
 
@@ -6,7 +6,7 @@
 |---|---|
 | Hardware | Distribution kernel, signed firmware packages, CPU microcode, DRM/KMS, Mesa, libinput. Match modaliases and kernel ABI to verified repository metadata. Unknown hardware gets diagnostics, not speculative driver installation. |
 | System | systemd/logind manages seats and sessions; NetworkManager, PipeWire/WirePlumber, BlueZ, CUPS and UPower own their respective devices. PAM authenticates. LUKS2 encrypts; Btrfs snapshots support rollback; ext4 needs a separate previous-image recovery path. |
-| Nova services | Per-user settings, appearance, application registry, notification and search services; narrow system services for host updates and storage. Version D-Bus interfaces; authorize each privileged method against the authenticated caller using Polkit. Async workers may report progress; only the owning service commits state. |
+| nova-linux services | Per-user settings, appearance, application registry, notification and search services; narrow system services for host updates and storage. Version D-Bus interfaces; authorize each privileged method against the authenticated caller using Polkit. Async workers may report progress; only the owning service commits state. |
 | Desktop | One compositor process owns scene, surfaces, hit testing, workspace membership, stacking and presentation clocks. Shell layout is replaceable. Only trusted shell surfaces may claim panel roles or publish minimize destinations; authenticate the shell connection at session startup. |
 | Applications | Native toolkit bindings consume semantic tokens and motion preferences. Settings reads back actual service state; Store submits the same Novaline plans as the CLI. Shells and applications run without host administration rights. |
 
@@ -24,7 +24,7 @@ All shells submit the same `minimize(window, optional_icon_rect)` intent. Geomet
 
 * Taskbar layout: grouped windows, launcher, tray and clock in an edge panel.
 * Menu-and-dock layout: focused app's exported menu model above, icon strip below. Native actions carry stable IDs, enabled state and accelerators; adapt D-BusMenu and action-group exports when available. Unexported menus stay in the client.
-* Nova layout: a narrow workspace rail groups windows by task; a separate command surface launches or switches without obscuring the active workspace.
+* Default layout: a narrow workspace rail groups windows by task; a separate command surface launches or switches without obscuring the active workspace.
 
 Keep each layout's dimensions and placements in its own settings namespace. Preview against a copy, keep the previous confirmed configuration on disk, and revert on timeout, shell disconnect or restart. Atomic confirmation changes only the layout; client sockets, notifications, workspaces and user files stay owned by their original services.
 

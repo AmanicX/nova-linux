@@ -64,12 +64,7 @@ pub fn sample(window: &Window, now: Duration) {
 }
 
 impl App {
-    pub fn minimize_toplevel(
-        &mut self,
-        top: &ToplevelSurface,
-        destination: Option<Point<i32, Logical>>,
-        serial: Serial,
-    ) {
+    pub fn minimize_toplevel(&mut self, top: &ToplevelSurface, serial: Serial) {
         let Some(window) = self
             .space
             .elements()
@@ -86,8 +81,9 @@ impl App {
             return;
         };
         let now = self.motion_epoch.elapsed();
-        let target = destination
-            .or(previous.map(|state| state.target))
+        let target = previous
+            .map(|state| state.target)
+            .or_else(|| self.shelf.target(&window, mode.size.to_logical(1)))
             .unwrap_or_else(|| (mode.size.w / 2, mode.size.h).into());
         let progress = previous.map_or(0., |state| state.progress);
         let animation = (!self.reduced_motion)
@@ -135,9 +131,23 @@ impl App {
                 state.hidden.then(|| (window.clone(), state))
             })
             .max_by_key(|(_, state)| state.started);
-        let Some((window, mut state)) = next else {
+        if let Some((window, _)) = next {
+            self.restore_window(&window, serial);
+        }
+    }
+
+    pub fn restore_window(&mut self, window: &Window, serial: Serial) {
+        let Some(mut state) = state(window).filter(|state| state.hidden) else {
             return;
         };
+        if state.animation.is_none() {
+            if let Some(mode) = self.output.current_mode() {
+                state.target = self
+                    .shelf
+                    .target(window, mode.size.to_logical(1))
+                    .unwrap_or_else(|| (mode.size.w / 2, mode.size.h).into());
+            }
+        }
         let now = self.motion_epoch.elapsed();
         state.animation = if self.reduced_motion {
             None
@@ -156,7 +166,7 @@ impl App {
             .user_data()
             .get_or_insert(State::default)
             .set(state.animation.is_some().then_some(state));
-        self.focus_window(Some(&window), serial);
+        self.focus_window(Some(window), serial);
         self.dirty = true;
     }
 }

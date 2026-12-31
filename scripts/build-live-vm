@@ -53,8 +53,12 @@ if [[ -n $desktop_binary ]]; then
         python3 scripts/import-cursor-theme "$cursor_archive" "$input/cursor-theme"
         sha256sum "$cursor_archive" > "$work/cursor-archive.sha256"
     fi
-elif [[ -n ${NOVA_CURSOR_ARCHIVE:-} ]]; then
-    echo 'NOVA_CURSOR_ARCHIVE requires a desktop compositor binary' >&2
+    if [[ -n ${NOVA_WALLPAPER:-} ]]; then
+        cp -- "$NOVA_WALLPAPER" "$input/wallpaper.png"
+        (cd "$input" && sha256sum wallpaper.png) > "$work/wallpaper.sha256"
+    fi
+elif [[ -n ${NOVA_CURSOR_ARCHIVE:-} || -n ${NOVA_WALLPAPER:-} ]]; then
+    echo 'Local cursor and wallpaper inputs require a desktop compositor binary' >&2
     exit 2
 fi
 scripts/prepare-live-profile "$work/profile" "${profile_args[@]}"

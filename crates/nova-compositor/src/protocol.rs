@@ -48,6 +48,8 @@ pub struct App {
     pub requested_vt: Option<i32>,
     pub cursor_image: smithay::input::pointer::CursorImageStatus,
     pub shell: XdgShellState,
+    pub shelf: crate::shelf::Shelf,
+    pub wallpaper: Option<crate::wallpaper::Wallpaper>,
     pub space: Space<Window>,
     pub output: Output,
     pub keyboard: KeyboardHandle<Self>,
@@ -76,7 +78,7 @@ impl App {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "Nova".into(),
+                make: "nova-linux".into(),
                 model: "Compositor output".into(),
             },
         );
@@ -98,6 +100,8 @@ impl App {
             cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
             compositor: CompositorState::new::<Self>(handle),
             shell: XdgShellState::new::<Self>(handle),
+            shelf: Default::default(),
+            wallpaper: crate::wallpaper::Wallpaper::configured(),
             shm: ShmState::new::<Self>(handle, vec![]),
             seats,
             data_device: smithay::wayland::selection::data_device::DataDeviceState::new::<Self>(
@@ -180,6 +184,7 @@ impl CompositorHandler for App {
                         self.end_drag();
                     }
                     self.space.unmap_elem(&window);
+                    self.shelf.remove(&window);
                 }
                 (None, true) => {
                     let window = Window::new_wayland_window(top.clone());
@@ -188,6 +193,7 @@ impl CompositorHandler for App {
                     let first_window = self.space.elements().next().is_none();
                     self.space
                         .map_element(window.clone(), (offset, offset), false);
+                    self.shelf.add(window.clone());
                     if first_window && self.input_enabled {
                         self.focus_window(
                             Some(&window),
@@ -217,7 +223,7 @@ impl XdgShellHandler for App {
     }
     fn new_toplevel(&mut self, _: ToplevelSurface) {}
     fn minimize_request(&mut self, top: ToplevelSurface) {
-        self.minimize_toplevel(&top, None, smithay::utils::SERIAL_COUNTER.next_serial());
+        self.minimize_toplevel(&top, smithay::utils::SERIAL_COUNTER.next_serial());
     }
     fn toplevel_destroyed(&mut self, top: ToplevelSurface) {
         let window = self
@@ -231,6 +237,7 @@ impl XdgShellHandler for App {
                 self.end_drag();
             }
             self.space.unmap_elem(&window);
+            self.shelf.remove(&window);
             self.dirty = true;
         }
     }

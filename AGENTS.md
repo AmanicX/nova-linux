@@ -1,4 +1,4 @@
-# Working on Nova OS
+# Working on nova-linux
 
 Read `PROJECT_STATUS.md`, `TODO.md`, and the earliest open gate in `ROADMAP.md` before changing code. Keep this project separate from Astra-Linux/Novaline Desktop. Add crates only for working components. Never modify the host session, bootloader, repositories or partitions to test changes. Use nested clients or disposable guests.
 

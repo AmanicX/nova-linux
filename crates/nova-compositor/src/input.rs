@@ -9,10 +9,17 @@ use smithay::{
         keyboard::{keysyms, FilterResult},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    utils::{Serial, SERIAL_COUNTER},
+    utils::{Logical, Point, Serial, SERIAL_COUNTER},
 };
 
+const PRIMARY_BUTTON: u32 = 0x110;
+
 impl App {
+    pub fn shelf_window_at(&self, point: Point<f64, Logical>) -> Option<&Window> {
+        let mode = self.output.current_mode()?;
+        self.shelf.window_at(point, mode.size.to_logical(1))
+    }
+
     pub fn refresh_pointer_focus(&mut self, serial: Serial, time: u32) {
         if self.input_enabled && !self.pointer.is_grabbed() {
             self.pointer_focus(serial, time);
@@ -112,7 +119,7 @@ impl App {
                             .find(|top| Some(top.wl_surface()) == focused.as_ref())
                             .cloned();
                         if let Some(top) = top {
-                            self.minimize_toplevel(&top, None, serial);
+                            self.minimize_toplevel(&top, serial);
                         }
                     }
                     Some(-2) => self.restore_last_minimized(serial),
@@ -153,6 +160,26 @@ impl App {
                 };
                 if !changed {
                     return;
+                }
+                if event.button_code() == PRIMARY_BUTTON {
+                    if event.state() == ButtonState::Pressed && !pointer.is_grabbed() {
+                        if let Some(window) = self.shelf_window_at(self.cursor).cloned() {
+                            self.shelf.pressed = Some(window);
+                            return;
+                        }
+                    } else if event.state() == ButtonState::Released {
+                        if let Some(window) = self.shelf.pressed.take() {
+                            if self.shelf_window_at(self.cursor) == Some(&window) {
+                                if crate::minimize::state(&window).is_some_and(|state| state.hidden)
+                                {
+                                    self.restore_window(&window, serial);
+                                } else {
+                                    self.focus_window(Some(&window), serial);
+                                }
+                            }
+                            return;
+                        }
+                    }
                 }
                 if event.state() == ButtonState::Pressed && pointer.grab_start_data().is_none() {
                     let window = self
@@ -200,6 +227,9 @@ impl App {
 
     pub fn leave_host(&mut self) {
         self.end_drag();
+        if self.shelf.pressed.take().is_some() {
+            self.pressed_buttons.remove(&PRIMARY_BUTTON);
+        }
         self.shortcut_keys.clear();
         let keyboard = self.keyboard.clone();
         self.focus_window(None, SERIAL_COUNTER.next_serial());

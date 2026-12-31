@@ -16,3 +16,8 @@
 * Moved multi-OS app support after installation and kept the Store, File Manager and other native applications in the final application milestone.
 * Added a bounded local Xcursor import path, named raster cursors with hotspots, animated frame pacing and Wayland cursor-shape support on the native backend. The ArcStarry artwork is private build input.
 * Implemented Wayland minimize and keyboard restore, with shared spring transforms, immediate focus handoff, and VM scanout checks for the same window before hiding and after restoration.
+* Renamed the project and live-image branding to `nova-linux`, including the live system identity, GRUB, sign-in console, boot probe and nested compositor window title.
+* Added a shared window shelf with one button per mapped window when space permits. Buttons focus or restore their windows and supply minimize targets to the existing motion engine.
+* Added optional local PNG wallpaper staging and output-filling rendering on both backends. The local desktop build uses the supplied wallpaper and ArcStarry cursor; both assets stay out of source control.
+* Passed two OVMF boots each for the branded console and desktop images. Desktop testing verified themed wallpaper/cursor scanout, shelf click-to-restore and keyboard input after restoration.
+* Pruned superseded local ISO, VM disk and test payload artifacts, keeping boot logs, current test images and exported screenshots.

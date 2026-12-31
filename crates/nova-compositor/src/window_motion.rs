@@ -130,6 +130,9 @@ impl App {
         &self,
         location: Point<f64, Logical>,
     ) -> Option<(&Window, WlSurface, Point<f64, Logical>)> {
+        if self.shelf_window_at(location).is_some() {
+            return None;
+        }
         self.space.elements().rev().find_map(|window| {
             if minimize::state(window).is_some() {
                 // Transitioning snapshots do not take pointer focus away

@@ -14,7 +14,17 @@ report_failure() {
 }
 main_pid=$BASHPID
 trap 'if [[ $BASHPID == "$main_pid" ]]; then report_failure "$LINENO"; fi' ERR
-[[ -d /sys/firmware/efi && $(cat /etc/hostname) == nova-live ]]
+[[ -d /sys/firmware/efi ]]
+case $(cat /etc/hostname) in
+    nova-linux)
+        source /etc/os-release
+        [[ $NAME == nova-linux && $ID == nova-linux ]]
+        ;;
+    nova-live)
+        [[ ${NOVA_EXPECT_WALLPAPER:-} != 1 ]]
+        ;;
+    *) false ;;
+esac
 [[ $(cat /proc/1/comm) == systemd ]]
 systemctl is-active NetworkManager
 nm-online -q -t 60
@@ -44,7 +54,8 @@ if [[ ${NOVA_EXPECT_DESKTOP:-} == 1 ]]; then
     for attempt in {1..60}; do
         if pgrep -u nova -x nova-compositor >/dev/null && pgrep -u nova -x foot >/dev/null \
             && grep -q '^nova-window-mapped$' "$session_log" 2>/dev/null; then
-            if [[ ${NOVA_EXPECT_LOCAL_CURSOR:-} != 1 ]] || grep -q '^nova-themed-cursor default$' "$session_log"; then
+            if { [[ ${NOVA_EXPECT_LOCAL_CURSOR:-} != 1 ]] || grep -q '^nova-themed-cursor default$' "$session_log"; } \
+                && { [[ ${NOVA_EXPECT_WALLPAPER:-} != 1 ]] || grep -q '^nova-wallpaper loaded$' "$session_log"; }; then
                 break
             fi
         fi
@@ -56,6 +67,10 @@ if [[ ${NOVA_EXPECT_DESKTOP:-} == 1 ]]; then
     if [[ ${NOVA_EXPECT_LOCAL_CURSOR:-} == 1 ]]; then
         [[ -f /usr/share/icons/NovaLocal/index.theme ]]
         grep '^nova-themed-cursor default$' "$session_log"
+    fi
+    if [[ ${NOVA_EXPECT_WALLPAPER:-} == 1 ]]; then
+        [[ -f /usr/share/nova-linux/wallpaper.png ]]
+        grep '^nova-wallpaper loaded$' "$session_log"
     fi
     echo NOVA_TERMINAL_READY
     for attempt in {1..60}; do

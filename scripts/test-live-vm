@@ -18,13 +18,24 @@ parser.add_argument("iso", type=Path)
 parser.add_argument("firmware", type=Path, help="combined x86_64 OVMF image")
 parser.add_argument("--desktop", action="store_true", help="also type into the real guest terminal")
 parser.add_argument("--local-cursor", action="store_true", help="verify the user-supplied themed pointer loaded")
+parser.add_argument("--local-wallpaper", action="store_true", help="verify the staged wallpaper and click-to-restore shelf")
 parser.add_argument("--screenshots", type=Path, help="export desktop boot captures as PNG (requires FFmpeg)")
 args = parser.parse_args()
-if (args.screenshots or args.local_cursor) and not args.desktop:
-    parser.error("--screenshots and --local-cursor require --desktop")
+if (args.screenshots or args.local_cursor or args.local_wallpaper) and not args.desktop:
+    parser.error("--screenshots, --local-cursor and --local-wallpaper require --desktop")
+absolute_pointer = args.local_cursor or args.local_wallpaper
+
+
+def key_event(code, down):
+    return {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": code}}}
+
+
+def absolute(x, y):
+    return [{"type": "abs", "data": {"axis": axis, "value": value}}
+            for axis, value in (("x", x), ("y", y))]
 
 service = b"""[Unit]
-Description=Nova live VM acceptance checks
+Description=nova-linux live VM acceptance checks
 After=NetworkManager.service getty@tty1.service
 [Service]
 Type=simple
@@ -43,6 +54,8 @@ if args.desktop:
     credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_DESKTOP=1\n"
 if args.local_cursor:
     credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_LOCAL_CURSOR=1\n"
+if args.local_wallpaper:
+    credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_WALLPAPER=1\n"
 command = [
     "qemu-system-x86_64", "-machine", "q35,i8042=off" if args.desktop else "q35", "-accel", "kvm", "-cpu", "host",
     "-m", "2048", "-smp", "2", "-bios", str(args.firmware.resolve(strict=True)),
@@ -51,7 +64,7 @@ command = [
 ]
 if args.desktop:
     command.extend(["-vga", "none", "-device", "virtio-vga",
-                    "-device", "virtio-tablet-pci" if args.local_cursor else "virtio-mouse-pci",
+                    "-device", "virtio-tablet-pci" if absolute_pointer else "virtio-mouse-pci",
                     "-device", "virtio-keyboard-pci"])
 if data_dir := os.getenv("QEMU_DATADIR"):
     command.extend(["-L", data_dir])
@@ -98,11 +111,8 @@ for boot in (1, 2):
                         {"type": "rel", "data": {"axis": "x", "value": 20}},
                         {"type": "rel", "data": {"axis": "y", "value": 40}},
                     ]
-                    if args.local_cursor:
-                        initial_motion = [
-                            {"type": "abs", "data": {"axis": "x", "value": 1200}},
-                            {"type": "abs", "data": {"axis": "y", "value": 1800}},
-                        ]
+                    if absolute_pointer:
+                        initial_motion = absolute(1200, 1800)
                     execute("input-send-event", {"events": initial_motion + [
                         {"type": "btn", "data": {"button": "left", "down": True}},
                         {"type": "btn", "data": {"button": "left", "down": False}},
@@ -112,21 +122,47 @@ for boot in (1, 2):
                     if args.local_cursor:
                         # Leave the first window keyboard-focused while moving the
                         # pointer onto the desktop so its default shape is visible.
-                        execute("input-send-event", {"events": [
-                            {"type": "abs", "data": {"axis": "x", "value": 25000}},
-                            {"type": "abs", "data": {"axis": "y", "value": 14000}},
-                        ]})
+                        execute("input-send-event", {"events": absolute(25000, 14000)})
                         time.sleep(.15)
                         execute("screendump", {"filename": str(logs / f"cursor-boot-{boot}.ppm")})
+                    if args.local_wallpaper:
+                        execute("input-send-event", {"events": [
+                            key_event("meta_l", True), key_event("m", True),
+                            key_event("m", False), key_event("meta_l", False),
+                        ]})
+                        time.sleep(.4)
+                        minimized = logs / f"shelf-minimized-boot-{boot}.ppm"
+                        execute("screendump", {"filename": str(minimized)})
+                        header, dimensions, maximum, pixels = minimized.read_bytes().split(b"\n", 3)
+                        if header != b"P6" or maximum != b"255":
+                            raise RuntimeError(f"Unexpected QEMU scanout format: {minimized}")
+                        width, height = map(int, dimensions.split())
+                        indicator = 3 * ((height - 22) * width + 33)
+                        if pixels[indicator:indicator + 3] != b"\xa7\xcd\xfd":
+                            raise RuntimeError(f"Minimized shelf indicator missing: {minimized}")
+                        row = 3 * ((height // 2) * width + width // 2)
+                        samples = {pixels[i:i + 3] for i in range(row, row + 3 * (width // 2), 3)}
+                        if len(samples) < 16:
+                            raise RuntimeError(f"Wallpaper did not reach scanout: {minimized}")
+                        execute("input-send-event", {"events": absolute(
+                            round(32767 * 34 / width), round(32767 * (height - 34) / height),
+                        )})
+                        for down in (True, False):
+                            execute("input-send-event", {"events": [
+                                {"type": "btn", "data": {"button": "left", "down": down}},
+                            ]})
+                            time.sleep(.05)
+                        time.sleep(.4)
+                        execute("input-send-event", {"events": absolute(25000, 14000)})
+                        time.sleep(.1)
+                        execute("screendump", {"filename": str(logs / f"shelf-restored-boot-{boot}.ppm")})
                     for char in "echo nova-terminal-ok > /home/nova/nova-proof\n":
                         mapping = {" ": "spc", "-": "minus", ">": "dot", "/": "slash", "\n": "ret"}
                         code = mapping.get(char, char)
                         events = []
-                        def key(code, down):
-                            return {"type": "key", "data": {"key": {"type": "qcode", "data": code}, "down": down}}
-                        if char == ">": events.append(key("shift", True))
-                        events.extend([key(code, True), key(code, False)])
-                        if char == ">": events.append(key("shift", False))
+                        if char == ">": events.append(key_event("shift", True))
+                        events.extend([key_event(code, True), key_event(code, False)])
+                        if char == ">": events.append(key_event("shift", False))
                         execute("input-send-event", {"events": events})
                         time.sleep(.015)
             vm.wait(timeout=240)
@@ -158,8 +194,10 @@ manifest = {
     "logs": str(logs),
     "boot_ids": ordered_boot_ids,
     "checks": ["UEFI", "systemd", "UID 1000 tty1", "locked root", "DHCP", "DNS", "no failed units"]
-              + (["Nova compositor", "Foot terminal", "QMP-typed user-owned proof file"] if args.desktop else [])
-              + (["user-provided Xcursor theme loaded"] if args.local_cursor else []),
+              + (["nova-linux compositor", "Foot terminal", "QMP-typed user-owned proof file"] if args.desktop else [])
+              + (["user-provided Xcursor theme loaded"] if args.local_cursor else [])
+              + (["local wallpaper scanout", "minimized shelf indicator", "pointer restore and keyboard focus"]
+                 if args.local_wallpaper else []),
 }
 temporary = logs / "acceptance.json"
 temporary.write_text(json.dumps(manifest, indent=2) + "\n")
