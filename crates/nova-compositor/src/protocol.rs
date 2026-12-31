@@ -37,6 +37,7 @@ impl ClientData for ClientState {}
 pub struct App {
     pub motion_epoch: std::time::Instant,
     pub next_motion_frame: std::time::Instant,
+    pub closing_windows: bool,
     pub reduced_motion: bool,
     display: DisplayHandle,
     pub drag: Option<crate::interaction::Drag>,
@@ -64,6 +65,7 @@ pub struct App {
     session_events: bool,
     pub running: bool,
     pub client_failed: bool,
+    pub client_finished: bool,
     pub dispatch_pending: bool,
 }
 
@@ -88,6 +90,7 @@ impl App {
         let mut state = Self {
             motion_epoch: std::time::Instant::now(),
             next_motion_frame: std::time::Instant::now(),
+            closing_windows: false,
             reduced_motion: std::env::var_os("NOVA_REDUCED_MOTION").is_some(),
             display: handle.clone(),
             drag: None,
@@ -117,6 +120,7 @@ impl App {
             session_events: std::env::var_os("NOVA_SESSION_EVENTS").is_some(),
             running: true,
             client_failed: false,
+            client_finished: false,
             dispatch_pending: false,
         };
         state.resize_output(size);
@@ -137,6 +141,27 @@ impl App {
         }
         self.dirty = true;
         self.repaint = true;
+    }
+
+    fn unmap_window(&mut self, window: &Window, root: &WlSurface) {
+        let focused = self.keyboard.current_focus().as_ref() == Some(root);
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        if focused {
+            self.end_drag();
+        }
+        self.space.unmap_elem(window);
+        self.shelf.remove(window);
+        if focused {
+            let next = self
+                .space
+                .elements()
+                .rev()
+                .find(|window| !crate::minimize::state(window).is_some_and(|state| state.hidden))
+                .cloned();
+            self.focus_window(next.as_ref(), serial);
+        }
+        self.refresh_pointer_focus(serial, 0);
+        self.dirty = true;
     }
 }
 
@@ -178,14 +203,7 @@ impl CompositorHandler for App {
                         self.apply_resize_commit(&window);
                     }
                 }
-                (Some(window), false) => {
-                    if self.keyboard.current_focus().as_ref() == Some(&root) {
-                        self.focus_window(None, smithay::utils::SERIAL_COUNTER.next_serial());
-                        self.end_drag();
-                    }
-                    self.space.unmap_elem(&window);
-                    self.shelf.remove(&window);
-                }
+                (Some(window), false) => self.unmap_window(&window, &root),
                 (None, true) => {
                     let window = Window::new_wayland_window(top.clone());
                     window.on_commit();
@@ -232,13 +250,7 @@ impl XdgShellHandler for App {
             .find(|window| window.toplevel() == Some(&top))
             .cloned();
         if let Some(window) = window {
-            if self.keyboard.current_focus().as_ref() == Some(top.wl_surface()) {
-                self.focus_window(None, smithay::utils::SERIAL_COUNTER.next_serial());
-                self.end_drag();
-            }
-            self.space.unmap_elem(&window);
-            self.shelf.remove(&window);
-            self.dirty = true;
+            self.unmap_window(&window, top.wl_surface());
         }
     }
     fn move_request(&mut self, top: ToplevelSurface, seat: WlSeat, serial: Serial) {

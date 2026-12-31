@@ -89,6 +89,9 @@ static void check_input(struct wl_display *display, struct wl_surface *surface) 
     key_received = 0;
     stage("restored");
     while (!key_received) assert(wl_display_dispatch(display) >= 0);
+    key_received = 0;
+    stage("close");
+    while (!key_received) assert(wl_display_dispatch(display) >= 0);
     puts("NOVA_INPUT_CHECK_OK");
     fflush(stdout);
 }

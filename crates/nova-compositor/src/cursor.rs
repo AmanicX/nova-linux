@@ -21,7 +21,7 @@ use smithay::{
 render_elements! {
     pub NativeElement<=PixmanRenderer>;
     Surface=WaylandSurfaceRenderElement<PixmanRenderer>,
-    Window=crate::window_motion::WindowElement<PixmanRenderer>,
+    Window=crate::window_scene::WindowElement<PixmanRenderer>,
     Memory=MemoryRenderBufferRenderElement<PixmanRenderer>,
 }
 

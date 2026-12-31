@@ -16,7 +16,7 @@ The last command opens a host window and prints its new `WAYLAND_DISPLAY`. Set t
 
 `scripts/test-input` additionally needs Xvfb, xauth, xdotool and X11 development headers. All synthetic input stays inside its private virtual X server. It checks keyboard focus, xdg move/resize, stale serial rejection, actual rendered pixels and idle frame submissions.
 
-Opening and minimize/restore share one motion engine across both backends. Launch the compositor with `NOVA_REDUCED_MOTION=1` to skip the transitions. There is no Settings UI for this preference yet.
+Opening, closing and minimize/restore share one motion engine across both backends. Closed windows fade out over 200 ms and stop receiving input immediately. Launch the compositor with `NOVA_REDUCED_MOTION=1` to skip the transitions. There is no Settings UI for this preference yet.
 
 Use `Super+M` to minimize the focused window toward its button in the bottom-left shelf. Click that button to restore the window, or use `Super+Shift+M` to restore the most recently minimized window. Clients can also minimize through the standard Wayland request.
 

@@ -54,6 +54,8 @@ set -euo pipefail
 for attempt in 1; do
     /mnt/native/lib/ld-linux-x86-64.so.2 --library-path /mnt/native/lib /mnt/native/client
 done
+# Keep the DRM session alive for the host to capture the settled background.
+sleep .7
 echo NOVA_DRM_CLIENT_OK
 """)
 os.chmod(payload / "clients", 0o755)
@@ -165,6 +167,7 @@ stages = {
     "minimized": [key("meta_l", True), key("shift", True), key("m", True),
                   key("m", False), key("shift", False), key("meta_l", False)],
     "restored": [key("a", True), key("a", False)],
+    "close": [key("a", True), key("a", False)],
 }
 with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
     deadline = time.monotonic() + 180
@@ -188,13 +191,42 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
                 if "return" in reply: return reply["return"]
         execute("qmp_capabilities")
         (work / "mice.json").write_text(json.dumps(execute("query-mice"), indent=2))
-        def count_client_pixels(name):
+        def capture(name):
             screenshot = work / f"{name}.ppm"
             execute("screendump", {"filename": str(screenshot)})
-            header, _, maximum, pixels = screenshot.read_bytes().split(b"\n", 3)
+            header, dimensions, maximum, pixels = screenshot.read_bytes().split(b"\n", 3)
             if header != b"P6" or maximum != b"255":
                 raise RuntimeError("Unexpected QEMU screenshot encoding")
+            return int(dimensions.split()[0]), pixels
+
+        def count_client_pixels(name):
+            _, pixels = capture(name)
             return sum(pixels[i:i+3] == b"\x50\x7d\x87" for i in range(0, len(pixels), 3))
+
+        def check_close(events):
+            width, pixels = capture("before-close")
+            fill = b"\x50\x7d\x87"
+            first_fill = next(i for i in range(0, len(pixels), 3) if pixels[i:i+3] == fill)
+            probe = first_fill + 3 * (10 * width + 10)
+            if pixels[probe:probe+3] != fill:
+                raise RuntimeError("Close scanout probe is outside the client")
+            # Use the same location before restore: Pixman and GLES round the
+            # solid clear color differently.
+            background = (work / "minimized.ppm").read_bytes().split(b"\n", 3)[3][probe:probe+3]
+            execute("input-send-event", {"events": events})
+            for _ in range(20):
+                _, pixels = capture("closing")
+                color = pixels[probe:probe+3]
+                if all(lo + 2 < component < hi - 2
+                       for lo, component, hi in zip(background, color, fill, strict=True)):
+                    break
+                time.sleep(.01)
+            else:
+                raise RuntimeError("No intermediate close fade in DRM scanout")
+            time.sleep(.25)
+            _, pixels = capture("closed")
+            if pixels[probe:probe+3] != background:
+                raise RuntimeError("Closed window pixels remain in DRM scanout")
 
         sent = set()
         while vm.poll() is None and time.monotonic() < deadline:
@@ -218,7 +250,10 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp:
                         pixels = count_client_pixels(stage)
                         if (stage == "minimized" and pixels != 0) or (stage == "restored" and pixels != matching):
                             raise RuntimeError(f"Incorrect {stage} scanout: {pixels} client pixels")
-                    execute("input-send-event", {"events": events})
+                    if stage == "close":
+                        check_close(events)
+                    else:
+                        execute("input-send-event", {"events": events})
                     sent.add(stage)
             time.sleep(.05)
         if vm.poll() is None:
@@ -236,6 +271,8 @@ if args.cursor_archive and "nova-themed-cursor default" not in trace:
 offsets = [int(line.split("=")[1]) for line in trace if line.startswith("nova-opening offset=")]
 if not offsets or offsets[-1] != 0 or not any(value > 0 for value in offsets):
     raise SystemExit(f"DRM opening did not present intermediate offsets: {work}/serial.log")
-print("nova-linux owned the guest DRM output as uid 1000; native keyboard, move, resize, minimize and restore passed.", flush=True)
+if "nova-close settled" not in trace:
+    raise SystemExit(f"DRM close did not settle: {work}/serial.log")
+print("nova-linux DRM passed keyboard, move, resize, minimize, restore and close scanout as uid 1000.", flush=True)
 if args.screenshots:
     print(f"Screenshots: {export_screenshots(work, args.screenshots, 'native-motion')}")

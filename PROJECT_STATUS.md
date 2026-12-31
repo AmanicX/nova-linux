@@ -1,6 +1,6 @@
 # nova-linux project status
 
-**Current:** Phases 1 (boot) and 2 (basic compositor) are **Tested**. Phase 3 (rendering and motion) is in progress, and the window shelf is the first core desktop component. The roadmap's next gate is close transitions. Settings and the installer are still ahead. The latest VM evidence is at the end of this file; earlier entries are historical.
+**Current:** Phases 1 (boot) and 2 (basic compositor) are **Tested**. Phase 3 (rendering and motion) is in progress. Opening, closing and shelf minimize/restore share one motion engine. The next gate is native session and device reliability. Settings and the installer are still ahead. The latest VM evidence is at the end of this file; earlier entries are historical.
 
 | Component | Local result |
 |---|---|
@@ -95,3 +95,13 @@ Background work at the time of this note: a rebuild/two-desktop-boot run, and lo
 * `cargo fmt --all --check`, default/all-feature Clippy with warnings denied, default/all-feature workspace tests (12/13 respectively), profile generation, private-X input, and a wallpaper-enabled nested smoke test passed. The first private-X shelf click was outside Xvfb's default 640×480 screen; the test now fits the nested window inside a larger private screen. `scripts/test-drm-vm` passed native move, resize, minimize, keyboard restore and ArcStarry loading in `build/drm-test.711r2n1g`; captures are in `/home/apex/os-demos/native-motion-drm-test.711r2n1g`.
 * Changed the compositor, locked dependencies, live/profile and VM test scripts, probe, and project docs. The checkout's `build/` went from about 49 GiB to 2.3 GiB after pruning superseded ISOs, VM disks and disposable staging data. Historical logs, exported captures, and the verified desktop and console ISOs were kept.
 * Next: add close transitions, then exercise VT handoff and native session/device edge cases. Accelerated output, the full desktop shell, Settings and the installer follow. Multi-OS support starts only after a verified installation; Store, File Manager and other native apps remain the final application milestone.
+
+## Shared close transitions
+
+* Both GLES and DRM/Pixman now compose windows through `crates/nova-compositor/src/window_scene.rs`. Closing fades the last composed surface elements using the opening spring and a 200 ms limit. It releases input and removes the shelf icon immediately, without reading back the framebuffer. Reduced motion skips the fade. Overlapping subsurfaces still blend individually.
+* Updated the compositor's frame scheduling, window cleanup and supervised exit path. The nested test observes close settling and verifies zero additional submissions over 500 ms at idle. The reduced-motion private-X test verifies the lifecycle animation is skipped and window input, resize and shelf restore still work.
+* Formatting, default and all-feature workspace Clippy and tests (12 default, 13 all-feature), profile generation and both nested integration runs passed.
+* A supervised nested client exited cleanly with motion enabled and reduced. With motion enabled, the close settled before the compositor exited.
+* `scripts/test-drm-vm` passed native keyboard, move, resize, minimize, restore and close. The VM scanout shows the restored window, a partially transparent close frame, and the same pixels cleared afterward. Logs are in `build/drm-test.izy9nb10`; PNGs are in `/home/apex/os-demos/native-motion-drm-test.izy9nb10/`. An earlier run captured the fade but compared the settled background to GLES's clear color; the test now compares to the same guest's minimized scanout.
+* Rebuilt the desktop ISO and passed two OVMF boots (`a661ed86-3213-44f0-810c-7505eb1d7cd1`, `05e984eb-c413-417c-9fa7-42a0f66b323f`) with wallpaper, ArcStarry, shelf restore and Foot input. `build/nova-desktop-dev.iso` points to `build/live-build.MjOhMeIH/nova-live.iso`, SHA-256 `d76f539ed3a98bf4f389ecde69f4a63360b49e7da23adce82179b26e3955696a`. Logs are in `build/live-test.3y0k5_5w`; desktop scanout PNGs are in `/home/apex/os-demos/live-desktop-live-test.3y0k5_5w/`.
+* Next: validate VT handoff, client death during a live grab, foreign-client move serials, output resizing and device removal. See `TODO.md` for the following rendering and desktop gates.

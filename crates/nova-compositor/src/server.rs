@@ -30,7 +30,8 @@ pub fn launch_client(name: OsString, events: &EventLoop<App>) -> Result<(), Box<
     let callback_result = result.clone();
     events.handle().insert_source(source, move |_, _, app| {
         app.client_failed = !matches!(callback_result.lock().ok().as_deref(), Some(Some(true)));
-        app.running = false;
+        app.client_finished = true;
+        app.dirty = true;
     })?;
     std::thread::spawn(move || {
         let success = child.wait().is_ok_and(|status| status.success());

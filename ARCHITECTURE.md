@@ -12,13 +12,15 @@
 
 ## Compositor and presentation
 
-The proof uses Smithay protocol dispatch, calloop, shm imports, EGL/GLES and a Winit host window. Socket and protocol fds share the event loop with host window events. Submit a frame after a surface commit, destruction, resize or host redraw. The prototype redraws the whole nested output on those events. It has no background animation timer.
+The nested backend uses Smithay protocol dispatch, calloop, shm imports, EGL/GLES and a Winit host window. Socket and protocol fds share the event loop with host window events. Damage tracking limits submissions after commits, destruction, resizing and host redraw. A frame deadline is scheduled while a window transition runs; idle windows do not generate animation frames.
 
 Next: assign stable scene IDs and logical coordinates to mapped xdg toplevels. Map committed buffers only after configure/ack. Transform logical to output-local physical coordinates once at the renderer boundary. Maintain an output damage tracker including old and new bounds, shadows, blur sampling margins and buffer age. Drive callbacks from presentation; schedule additional frames only for outstanding damage, client callbacks or active motion. Bring up KMS/GBM/libseat after nested lifecycle tests. Add software rendering before making hardware acceleration a boot requirement. Direct scanout requires a compatible unobscured opaque fullscreen buffer and no sampling effect, capture or transform requiring composition.
 
 ## Motion and three shell layouts
 
 Window state changes are immediate. Visual snapshots can outlive unmapping until a close animation finishes; they cannot receive input. Use a monotonic presentation timestamp, position and velocity to evaluate a damped spring. On interruption, sample both at the interruption time and use them as the next segment's initial conditions. Run interpolation once per output frame, not per input event. GPU transforms, clip radius and shadow use the same normalized progress. Reduced motion skips spatial travel; disabled motion commits the destination immediately.
+
+Both backends build windows through the same scene code. A close uses the last composed surface elements and fades them to transparent without reading pixels back or keeping the window mapped. The current reduced-motion override skips the fade as well as spatial motion.
 
 All shells submit the same `minimize(window, optional_icon_rect)` intent. Geometry is a uniform scale plus translation to the icon center. With no mapped icon, target the nearest configured panel edge. Restore retargets the same trajectory. Layout cannot select an effect or duration; there is no mesh warp. Test identical relative transforms at equal timestamps for all three layouts at 60 and 144 Hz.
 

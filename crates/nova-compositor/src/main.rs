@@ -16,6 +16,7 @@ mod shelf;
 mod tests;
 mod wallpaper;
 mod window_motion;
+mod window_scene;
 
 use protocol::App;
 use smithay::{
@@ -38,7 +39,7 @@ use std::{
 
 render_elements! {
     NestedElement<=GlesRenderer>;
-    Window=window_motion::WindowElement<GlesRenderer>,
+    Window=window_scene::WindowElement<GlesRenderer>,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
@@ -46,10 +47,12 @@ fn present(
     backend: &mut WinitGraphicsBackend<GlesRenderer>,
     state: &mut App,
     tracker: &mut OutputDamageTracker,
+    scene: &mut window_scene::WindowScene<GlesRenderer>,
     since: Instant,
 ) -> Result<(), Box<dyn Error>> {
     let size = backend.window_size();
     if size.w <= 0 || size.h <= 0 {
+        state.closing_windows = false;
         return Ok(());
     }
     let age = if std::mem::take(&mut state.repaint) {
@@ -67,8 +70,8 @@ fn present(
         .map(NestedElement::from)
         .collect();
     elements.extend(
-        state
-            .window_elements(renderer)
+        scene
+            .elements(state, renderer)
             .into_iter()
             .map(NestedElement::from),
     );
@@ -109,6 +112,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let mut state = App::new(&display.handle(), backend.window_size())?;
     let mut tracker = OutputDamageTracker::new(backend.window_size(), 1., Transform::Flipped180);
+    let mut scene = window_scene::WindowScene::default();
     events
         .handle()
         .insert_source(input, |event, _, app| match event {
@@ -153,9 +157,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             state.dirty = false;
             state.sample_motion(interval);
             state.space.refresh();
-            present(&mut backend, &mut state, &mut tracker, since)?;
+            present(&mut backend, &mut state, &mut tracker, &mut scene, since)?;
         }
         display.flush_clients()?;
+        if state.client_finished && !state.dirty && !state.closing_windows {
+            break;
+        }
     }
     if state.client_failed {
         return Err("supervised client failed".into());

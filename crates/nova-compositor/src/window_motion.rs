@@ -2,14 +2,6 @@
 use crate::{minimize, protocol::App};
 use nova_motion::{Sample, Spring, SpringConfig};
 use smithay::{
-    backend::renderer::{
-        element::{
-            surface::WaylandSurfaceRenderElement,
-            utils::{Relocate, RelocateRenderElement, RescaleRenderElement},
-            AsRenderElements,
-        },
-        ImportAll, Renderer, Texture,
-    },
     desktop::{Window, WindowSurfaceType},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point},
@@ -30,8 +22,20 @@ struct Opening {
 }
 
 type WindowMotion = Cell<Option<Opening>>;
-pub type WindowElement<R> =
-    RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>;
+
+pub fn lifecycle_spring(from: f64, to: f64, now: Duration) -> Spring {
+    // A critically damped spring brings the transition to rest without bounce.
+    Spring::new(
+        SpringConfig::new(1., 900., 60.).expect("valid lifecycle spring"),
+        Sample {
+            value: from,
+            velocity: 0.,
+        },
+        to,
+        now,
+    )
+    .expect("valid lifecycle endpoints")
+}
 
 fn offset(window: &Window) -> i32 {
     window
@@ -47,21 +51,7 @@ impl App {
             return;
         }
         let now = self.motion_epoch.elapsed();
-        // A critically damped spring brings the short translation to rest without bounce.
-        let Ok(config) = SpringConfig::new(1., 900., 60.) else {
-            return;
-        };
-        let Ok(spring) = Spring::new(
-            config,
-            Sample {
-                value: f64::from(OPEN_TRAVEL),
-                velocity: 0.,
-            },
-            0.,
-            now,
-        ) else {
-            return;
-        };
+        let spring = lifecycle_spring(f64::from(OPEN_TRAVEL), 0., now);
         window
             .user_data()
             .get_or_insert(WindowMotion::default)
@@ -73,10 +63,12 @@ impl App {
     }
 
     pub fn motion_deadline(&self) -> Option<Instant> {
-        self.space
-            .elements()
-            .any(|window| offset(window) != 0 || minimize::running(window))
-            .then_some(self.next_motion_frame)
+        (self.closing_windows
+            || self
+                .space
+                .elements()
+                .any(|window| offset(window) != 0 || minimize::running(window)))
+        .then_some(self.next_motion_frame)
     }
 
     pub fn sample_motion(&mut self, interval: Duration) {
@@ -120,7 +112,7 @@ impl App {
         }
     }
 
-    fn visual_origin(&self, window: &Window) -> Option<Point<i32, Logical>> {
+    pub fn visual_origin(&self, window: &Window) -> Option<Point<i32, Logical>> {
         self.space
             .element_location(window)
             .map(|location| location - window.geometry().loc + Point::from((0, offset(window))))
@@ -144,48 +136,5 @@ impl App {
                 window.surface_under(location - origin.to_f64(), WindowSurfaceType::ALL)?;
             Some((window, surface, (origin + offset).to_f64()))
         })
-    }
-
-    pub fn window_elements<R>(&self, renderer: &mut R) -> Vec<WindowElement<R>>
-    where
-        R: Renderer + ImportAll,
-        R::TextureId: Clone + Texture + 'static,
-    {
-        self.space
-            .elements()
-            .rev()
-            .filter_map(|window| {
-                let transition = minimize::state(window);
-                if transition.is_some_and(|state| state.hidden && !minimize::running(window)) {
-                    return None;
-                }
-                let logical_origin = self.visual_origin(window)?;
-                let origin = logical_origin.to_physical(1);
-                let (scale, offset) = transition.map_or((1., Point::from((0, 0))), |state| {
-                    let scale = 1. - 0.82 * state.progress;
-                    let bbox = window.geometry();
-                    let center = bbox.loc.to_f64()
-                        + Point::from((f64::from(bbox.size.w) / 2., f64::from(bbox.size.h) / 2.));
-                    let delta = state.target.to_f64() - logical_origin.to_f64() - center;
-                    let offset = delta.upscale(state.progress) + center.upscale(1. - scale);
-                    (scale, offset.to_i32_round().to_physical(1))
-                });
-                Some((window, origin, scale, offset))
-            })
-            .flat_map(|(window, origin, scale, offset)| {
-                window
-                    .render_elements::<WaylandSurfaceRenderElement<R>>(
-                        renderer,
-                        origin,
-                        1.0.into(),
-                        1.,
-                    )
-                    .into_iter()
-                    .map(move |surface| {
-                        let scaled = RescaleRenderElement::from_element(surface, origin, scale);
-                        RelocateRenderElement::from_element(scaled, offset, Relocate::Relative)
-                    })
-            })
-            .collect()
     }
 }

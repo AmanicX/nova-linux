@@ -21,3 +21,4 @@
 * Added optional local PNG wallpaper staging and output-filling rendering on both backends. The local desktop build uses the supplied wallpaper and ArcStarry cursor; both assets stay out of source control.
 * Passed two OVMF boots each for the branded console and desktop images. Desktop testing verified themed wallpaper/cursor scanout, shelf click-to-restore and keyboard input after restoration.
 * Pruned superseded local ISO, VM disk and test payload artifacts, keeping boot logs, current test images and exported screenshots.
+* Added a 200 ms window close fade driven by the existing lifecycle spring. Both renderers retain the last composed surface elements while the window leaves the shelf and input routing immediately. Reduced motion skips the fade. Native VM scanout verified the fade, and the rebuilt desktop ISO passed two OVMF boots.

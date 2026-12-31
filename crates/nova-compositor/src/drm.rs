@@ -149,6 +149,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         true,
     )?;
     let mut renderer = PixmanRenderer::new()?;
+    let mut scene = crate::window_scene::WindowScene::default();
     let mut tracker = OutputDamageTracker::new(size, 1., Transform::Normal);
     let mut display = Display::<App>::new()?;
     let mut state = App::new(&display.handle(), size)?;
@@ -293,8 +294,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     .map(crate::cursor::NativeElement::from),
             );
             elements.extend(
-                state
-                    .window_elements(&mut renderer)
+                scene
+                    .elements(&mut state, &mut renderer)
                     .into_iter()
                     .map(crate::cursor::NativeElement::from),
             );
@@ -329,6 +330,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         }
         display.flush_clients()?;
+        if state.client_finished
+            && ((!pending && !state.dirty && !state.closing_windows) || !device.is_active())
+        {
+            break;
+        }
     }
     if state.client_failed {
         return Err("supervised client failed".into());
