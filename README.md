@@ -1,6 +1,6 @@
 # nova-linux
 
-A Linux desktop operating system in early bring-up. Development images boot in UEFI VMs with an unprivileged login and DHCP/DNS. The custom Rust Wayland compositor runs nested or on a single DRM output with software rendering. There is no installer yet.
+A Linux desktop operating system in early bring-up. Development images boot in UEFI VMs with an unprivileged login and DHCP/DNS. The custom Rust Wayland compositor runs nested or on a single DRM output, with a GLES/GBM path and a Pixman fallback. There is no installer yet.
 
 ## Try the compositor
 
@@ -17,6 +17,8 @@ The last command opens a host window and prints its new `WAYLAND_DISPLAY`. Set t
 `scripts/test-input` additionally needs Xvfb, xauth, xdotool and X11 development headers. All synthetic input stays inside its private virtual X server. It checks keyboard focus, xdg move/resize, stale serial rejection, actual rendered pixels and idle frame submissions.
 
 Opening, closing and minimize/restore share one motion engine across both backends. Closed windows fade out over 200 ms and stop receiving input immediately. Launch the compositor with `NOVA_REDUCED_MOTION=1` to skip the transitions. There is no Settings UI for this preference yet.
+
+The native backend tries GLES/GBM at startup and falls back to Pixman if the device cannot initialize or scan out a GPU buffer. Set `NOVA_RENDERER=software` to force Pixman, or `NOVA_RENDERER=gpu` to fail rather than fall back. Use the native backend only in a disposable guest while it is in development.
 
 Use `Super+M` to minimize the focused window toward its button in the bottom-left shelf. Click that button to restore the window, or use `Super+Shift+M` to restore the most recently minimized window. Clients can also minimize through the standard Wayland request.
 
@@ -59,6 +61,8 @@ After building a compositor-enabled image, `scripts/test-live-vm --desktop --scr
 Set `NOVA_WALLPAPER=/path/to/wallpaper.png` and `NOVA_CURSOR_ARCHIVE=/path/to/xcursor-theme.zip` when running `scripts/build-live-vm` with a compositor binary. These optional assets are copied into the local image. The compositor center-crops the PNG to fill the output, and uses its solid background when no PNG is supplied or it cannot be decoded. You can also set `NOVA_WALLPAPER` when launching the nested compositor directly. Keep personal artwork out of source control and public images unless you have redistribution rights.
 
 Pass `--desktop --local-cursor --local-wallpaper` to `scripts/test-live-vm` to verify the themed pointer, wallpaper scanout and shelf restoration. Add `--screenshots "$HOME/os-demos"` to export the guest captures.
+
+For GPU validation, add `--gpu --render-node /dev/dri/renderD128` to use QEMU's EGL-headless backend and a virgl virtual GPU. Use the host's available render node. The GPU run requires GLES/GBM in the guest and saves separate evidence without updating the verified ISO link.
 
 The live and DRM tests require QEMU with KVM and OVMF. The DRM test also needs libseat, libinput, libudev, Pixman development files and QEMU's virtio-vga/gpu modules. It supplies compositor/client binaries and runtime libraries on a separate read-only test ISO. Device access in the guest uses libseat/logind as `nova`.
 

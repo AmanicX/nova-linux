@@ -5,6 +5,8 @@ mod cursor;
 mod cursor_theme;
 #[cfg(feature = "drm")]
 mod drm;
+#[cfg(feature = "drm")]
+mod drm_gpu;
 mod input;
 mod interaction;
 mod minimize;

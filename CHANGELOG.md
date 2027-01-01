@@ -28,3 +28,4 @@
 * The native software backend now follows live preferred mode changes on its selected connector. The new scanout is prepared before the mode commit, and the old buffers stay alive until the page flip. The DRM VM test resizes the virtual display, checks the new Wayland mode, and restores the same window from the relocated shelf.
 * Added a private-X regression test proving that a window cannot move using another Wayland client's live button serial.
 * Added Galculator to the signed live-image package lock. The graphical image opens it next to Foot when they fit, and either app can remain open after the other closes.
+* Added native EGL/GLES rendering into GBM scanout buffers, with automatic Pixman fallback when GPU startup fails. Both renderers share the desktop scene, and the accelerated path submits its framebuffers without copying rendered pixels through the CPU.

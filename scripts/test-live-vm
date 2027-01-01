@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 from demo_images import export_screenshots
+from vm_scanout import capture_vnc
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -20,10 +21,14 @@ parser.add_argument("--desktop", action="store_true", help="also type into the r
 parser.add_argument("--local-cursor", action="store_true", help="verify the user-supplied themed pointer loaded")
 parser.add_argument("--local-wallpaper", action="store_true", help="verify the staged wallpaper and click-to-restore shelf")
 parser.add_argument("--two-apps", action="store_true", help="verify both Foot and Galculator receive input")
+parser.add_argument("--gpu", action="store_true", help="use a virgl GPU and require GLES/GBM scanout")
+parser.add_argument("--render-node", type=Path, help="host render node for QEMU's private EGL backend")
 parser.add_argument("--screenshots", type=Path, help="export desktop boot captures as PNG (requires FFmpeg)")
 args = parser.parse_args()
-if (args.screenshots or args.local_cursor or args.local_wallpaper or args.two_apps) and not args.desktop:
-    parser.error("--screenshots, --local-cursor, --local-wallpaper and --two-apps require --desktop")
+if (args.screenshots or args.local_cursor or args.local_wallpaper or args.two_apps or args.gpu) and not args.desktop:
+    parser.error("--screenshots, --local-cursor, --local-wallpaper, --two-apps and --gpu require --desktop")
+if args.render_node and not args.gpu:
+    parser.error("--render-node requires --gpu")
 absolute_pointer = args.local_cursor or args.local_wallpaper or args.two_apps
 
 
@@ -59,14 +64,19 @@ if args.local_wallpaper:
     credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_WALLPAPER=1\n"
 if args.two_apps:
     credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_TWO_APPS=1\n"
+if args.gpu:
+    credentials["systemd.extra-unit.nova-check.service"] += b"Environment=NOVA_EXPECT_GPU=1\n"
+display_backend = "egl-headless" if args.gpu else "none"
+if args.render_node:
+    display_backend += f",rendernode={args.render_node.resolve(strict=True)}"
 command = [
     "qemu-system-x86_64", "-machine", "q35,i8042=off" if args.desktop else "q35", "-accel", "kvm", "-cpu", "host",
     "-m", "2048", "-smp", "2", "-bios", str(args.firmware.resolve(strict=True)),
     "-cdrom", str(args.iso.resolve(strict=True)), "-boot", "d", "-no-reboot",
-    "-display", "none", "-monitor", "none", "-nic", "user,model=virtio-net-pci",
+    "-display", display_backend, "-monitor", "none", "-nic", "user,model=virtio-net-pci",
 ]
 if args.desktop:
-    command.extend(["-vga", "none", "-device", "virtio-vga",
+    command.extend(["-vga", "none", "-device", "virtio-vga-gl" if args.gpu else "virtio-vga",
                     "-device", "virtio-tablet-pci" if absolute_pointer else "virtio-mouse-pci",
                     "-device", "virtio-keyboard-pci"])
 if data_dir := os.getenv("QEMU_DATADIR"):
@@ -85,6 +95,9 @@ for boot in (1, 2):
     boot_command = command + ["-serial", f"file:{log}"]
     if args.desktop:
         boot_command.extend(["-qmp", f"unix:{logs}/qmp-{boot}.sock,server=on,wait=off"])
+    vnc = logs / f"display-{boot}.sock"
+    if args.gpu:
+        boot_command.extend(["-vnc", f"unix:{vnc}"])
     with subprocess.Popen(boot_command) as vm:
         try:
             if args.desktop:
@@ -111,7 +124,10 @@ for boot in (1, 2):
                             if "return" in reply: return reply["return"]
 
                     def capture(path):
-                        execute("screendump", {"filename": str(path)})
+                        if args.gpu:
+                            capture_vnc(vnc, path)
+                        else:
+                            execute("screendump", {"filename": str(path)})
                         header, dimensions, maximum, pixels = path.read_bytes().split(b"\n", 3)
                         if header != b"P6" or maximum != b"255":
                             raise RuntimeError(f"Unexpected QEMU scanout format: {path}")
@@ -163,7 +179,7 @@ for boot in (1, 2):
                         # pointer onto the desktop so its default shape is visible.
                         execute("input-send-event", {"events": absolute(25000, 14000)})
                         time.sleep(.15)
-                        execute("screendump", {"filename": str(logs / f"cursor-boot-{boot}.ppm")})
+                        capture(logs / f"cursor-boot-{boot}.ppm")
                     if args.local_wallpaper:
                         execute("input-send-event", {"events": [
                             key_event("meta_l", True), key_event("m", True),
@@ -182,7 +198,7 @@ for boot in (1, 2):
                         time.sleep(.4)
                         execute("input-send-event", {"events": absolute(25000, 14000)})
                         time.sleep(.1)
-                        execute("screendump", {"filename": str(logs / f"shelf-restored-boot-{boot}.ppm")})
+                        capture(logs / f"shelf-restored-boot-{boot}.ppm")
                     for char in "echo nova-terminal-ok > /home/nova/nova-proof\n":
                         mapping = {" ": "spc", "-": "minus", ">": "dot", "/": "slash", "\n": "ret"}
                         code = mapping.get(char, char)
@@ -226,10 +242,16 @@ manifest = {
               + (["local wallpaper scanout", "minimized shelf indicator", "pointer restore and keyboard focus"]
                   if args.local_wallpaper else [])
               + (["Foot and Galculator mapped together", "Galculator response to keyboard input"]
-                 if args.two_apps else []),
+                 if args.two_apps else [])
+              + (["GLES/GBM scanout through virtio-gpu virgl"] if args.gpu else []),
 }
 temporary = logs / "acceptance.json"
 temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+if args.gpu:
+    print(f"GPU acceptance record: {temporary}", flush=True)
+    if args.screenshots:
+        print(f"Screenshots: {export_screenshots(logs, args.screenshots, 'live-gpu')}")
+    raise SystemExit(0)
 temporary.replace(ROOT / "build" / f"tested-{variant}.json")
 link = ROOT / "build" / f"nova-{variant}-dev.iso"
 if not link.exists() and not link.is_symlink():

@@ -96,7 +96,7 @@ APPS
     mkdir -p "$root/home/nova"
     cat > "$root/home/nova/.bash_profile" <<'LOGIN'
 if [[ $(tty) == /dev/tty1 && -z ${WAYLAND_DISPLAY:-} ]]; then
-    printf 'Starting the nova-linux compositor (software fallback).\n'
+    printf 'Starting the nova-linux compositor.\n'
     printf 'Closing both apps returns to this recovery console.\n'
     mkdir -p "$HOME/.local/state"
     if [[ -f /usr/share/icons/NovaLocal/index.theme ]]; then

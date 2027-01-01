@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-drm = ["smithay/backend_drm", "smithay/backend_udev", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/renderer_pixman", "dep:xcursor"]
+drm = ["smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_udev", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/renderer_pixman", "dep:xcursor"]
 
 [dependencies]
 nova-motion = { path = "../nova-motion" }

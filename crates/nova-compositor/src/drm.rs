@@ -1,8 +1,12 @@
 //! Single-output software fallback bring-up. Device access is mediated by libseat.
 //! Tracks mode changes on the selected connector; does not switch GPUs or connectors.
 use crate::{
+    cursor::NativeElement,
+    cursor_theme::NamedCursors,
+    drm_gpu::{Gpu, GpuBuffer},
     protocol::{self, App},
     server,
+    window_scene::WindowScene,
 };
 use smithay::{
     backend::{
@@ -16,7 +20,11 @@ use smithay::{
         },
         input::{ButtonState, Device, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{damage::OutputDamageTracker, pixman::PixmanRenderer, Bind, Color32F},
+        renderer::{
+            damage::OutputDamageTracker, element::memory::MemoryRenderBuffer, gles::GlesRenderer,
+            pixman::PixmanRenderer, sync::SyncPoint, Bind, Color32F, ImportAll, ImportMem,
+            Renderer, Texture,
+        },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{primary_gpu, UdevBackend, UdevEvent},
     },
@@ -24,7 +32,7 @@ use smithay::{
         calloop::EventLoop,
         drm::{
             buffer::Buffer as DrmBuffer,
-            control::{connector, Device as ControlDevice, Mode, ModeTypeFlags},
+            control::{connector, framebuffer, Device as ControlDevice, Mode, ModeTypeFlags},
         },
         input::Libinput,
         pixman::{FormatCode, Image},
@@ -37,6 +45,7 @@ use std::{
     cell::Cell,
     error::Error,
     io,
+    os::fd::{AsFd, BorrowedFd},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -91,33 +100,157 @@ impl Buffer {
 struct Scanout {
     mode: Mode,
     size: Size<i32, Physical>,
-    buffers: [Buffer; 2],
-    image: Image<'static, 'static>,
+    storage: Storage,
     tracker: OutputDamageTracker,
     index: usize,
+    ages: [usize; 2],
 }
 
-impl Scanout {
-    fn new(fd: &DrmDeviceFd, mode: Mode) -> Result<Self, Box<dyn Error>> {
+enum Storage {
+    Software {
+        buffers: [Buffer; 2],
+        image: Image<'static, 'static>,
+    },
+    Gbm([GpuBuffer; 2]),
+}
+
+enum Backend {
+    Software(PixmanRenderer, WindowScene<PixmanRenderer>),
+    Gpu(Box<Gpu>, WindowScene<GlesRenderer>),
+}
+
+impl Backend {
+    fn software() -> Result<Self, Box<dyn Error>> {
+        Ok(Self::Software(
+            PixmanRenderer::new()?,
+            WindowScene::default(),
+        ))
+    }
+
+    fn allocate(&mut self, fd: &DrmDeviceFd, mode: Mode) -> Result<Scanout, Box<dyn Error>> {
         let (width, height) = mode.size();
         let size = (i32::from(width), i32::from(height)).into();
-        Ok(Self {
+        let storage = match self {
+            Self::Gpu(gpu, _) => Storage::Gbm(gpu.buffers(fd, width, height)?),
+            Self::Software(..) => Storage::Software {
+                buffers: [
+                    Buffer::new(fd, width.into(), height.into())?,
+                    Buffer::new(fd, width.into(), height.into())?,
+                ],
+                image: Image::new(FormatCode::X8R8G8B8, width.into(), height.into(), true)?,
+            },
+        };
+        Ok(Scanout {
             mode,
             size,
-            buffers: [
-                Buffer::new(fd, width.into(), height.into())?,
-                Buffer::new(fd, width.into(), height.into())?,
-            ],
-            image: Image::new(FormatCode::X8R8G8B8, width.into(), height.into(), true)?,
+            storage,
             tracker: OutputDamageTracker::new(size, 1., Transform::Normal),
             index: 0,
+            ages: [0; 2],
         })
     }
 
+    fn compose(
+        &mut self,
+        output: &mut Scanout,
+        state: &mut App,
+        cursor: &MemoryRenderBuffer,
+        theme: &mut NamedCursors,
+    ) -> Result<(bool, SyncPoint), Box<dyn Error>> {
+        match (self, &mut output.storage) {
+            (Self::Software(renderer, scene), Storage::Software { image, .. }) => render(
+                renderer,
+                scene,
+                image,
+                &mut output.tracker,
+                1,
+                output.size,
+                state,
+                cursor,
+                theme,
+            ),
+            (Self::Gpu(gpu, scene), Storage::Gbm(buffers)) => render(
+                &mut gpu.renderer,
+                scene,
+                &mut buffers[output.index].target,
+                &mut output.tracker,
+                output.ages[output.index],
+                output.size,
+                state,
+                cursor,
+                theme,
+            ),
+            _ => Err(invalid("scanout buffers do not match the renderer").into()),
+        }
+    }
+}
+
+impl Scanout {
     fn interval(&self) -> Duration {
         let mode: smithay::output::Mode = self.mode.into();
         Duration::from_secs_f64(1000. / f64::from(mode.refresh.max(1_000)))
     }
+
+    fn handle(&self) -> framebuffer::Handle {
+        match &self.storage {
+            Storage::Software { buffers, .. } => *buffers[self.index].framebuffer.as_ref(),
+            Storage::Gbm(buffers) => buffers[self.index].handle(),
+        }
+    }
+
+    fn submitted(&mut self) {
+        for age in self.ages.iter_mut().filter(|age| **age != 0) {
+            *age = age.saturating_add(1);
+        }
+        self.ages[self.index] = 1;
+        self.index ^= 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render<R, Target>(
+    renderer: &mut R,
+    scene: &mut WindowScene<R>,
+    target: &mut Target,
+    tracker: &mut OutputDamageTracker,
+    age: usize,
+    size: Size<i32, Physical>,
+    state: &mut App,
+    cursor: &MemoryRenderBuffer,
+    theme: &mut NamedCursors,
+) -> Result<(bool, SyncPoint), Box<dyn Error>>
+where
+    R: Renderer + ImportAll + ImportMem + Bind<Target>,
+    R::TextureId: Send + Clone + Texture + 'static,
+    R::Error: 'static,
+{
+    let mut elements = crate::cursor::elements(state, renderer, cursor, theme)?;
+    let size = size.to_logical(1);
+    elements.extend(
+        state
+            .shelf
+            .elements(renderer, size)?
+            .into_iter()
+            .map(NativeElement::from),
+    );
+    elements.extend(
+        scene
+            .elements(state, renderer)
+            .into_iter()
+            .map(NativeElement::from),
+    );
+    if let Some(wallpaper) = &state.wallpaper {
+        elements.push(wallpaper.element(renderer, size)?.into());
+    }
+    let mut target = renderer.bind(target)?;
+    let result = tracker.render_output(
+        renderer,
+        &mut target,
+        age,
+        &elements,
+        Color32F::new(0.12, 0.13, 0.14, 1.),
+    )?;
+    Ok((result.damage.is_some(), result.sync))
 }
 
 fn preferred_mode(info: &connector::Info) -> Option<Mode> {
@@ -131,7 +264,12 @@ fn preferred_mode(info: &connector::Info) -> Option<Mode> {
         .copied()
 }
 
-fn scanout(surface: &DrmSurface, buffer: &Buffer) -> Result<(), Box<dyn Error>> {
+fn scanout(
+    surface: &DrmSurface,
+    fb: framebuffer::Handle,
+    fence: Option<BorrowedFd<'_>>,
+    test_only: bool,
+) -> Result<(), Box<dyn Error>> {
     let size = surface.pending_mode().size();
     let size = (i32::from(size.0), i32::from(size.1)).into();
     let plane = PlaneState {
@@ -142,16 +280,24 @@ fn scanout(surface: &DrmSurface, buffer: &Buffer) -> Result<(), Box<dyn Error>> 
             transform: Transform::Normal,
             alpha: 1.,
             damage_clips: None,
-            fb: *buffer.framebuffer.as_ref(),
-            fence: None,
+            fb,
+            fence,
         }),
     };
-    if surface.commit_pending() {
+    if test_only {
+        surface.test_state([plane], true)?;
+    } else if surface.commit_pending() {
         surface.commit([plane], true)?;
     } else {
         surface.page_flip([plane], true)?;
     }
     Ok(())
+}
+
+struct PreparedFrame {
+    replacement: Option<Scanout>,
+    sync: SyncPoint,
+    started: Instant,
 }
 
 pub fn run() -> Result<(), Box<dyn Error>> {
@@ -178,10 +324,43 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .ok_or_else(|| invalid("output has no usable CRTC"))?;
     let surface = device.create_surface(crtc, mode, &[connector.handle()])?;
     let (width, height) = mode.size();
-    let mut output = Scanout::new(&fd, mode)?;
+    let preference = std::env::var("NOVA_RENDERER").unwrap_or_else(|_| "auto".into());
+    if !matches!(preference.as_str(), "auto" | "gpu" | "software") {
+        return Err(invalid("NOVA_RENDERER must be auto, gpu, or software").into());
+    }
+    let try_gpu = || -> Result<_, Box<dyn Error>> {
+        let gpu = Gpu::new(&fd, &surface)?;
+        let mut backend = Backend::Gpu(Box::new(gpu), WindowScene::default());
+        let output = backend.allocate(&fd, mode)?;
+        scanout(&surface, output.handle(), None, true)?;
+        Ok((backend, output))
+    };
+    let gpu = (preference != "software").then(try_gpu);
+    let (mut backend, mut output) = match gpu {
+        Some(Ok(pair)) => pair,
+        Some(Err(error)) if preference == "gpu" => {
+            return Err(io::Error::other(format!("GPU rendering required: {error}")).into());
+        }
+        failed => {
+            if let Some(Err(error)) = failed {
+                eprintln!("nova-renderer GPU unavailable: {error}");
+            }
+            let mut backend = Backend::software()?;
+            let output = backend.allocate(&fd, mode)?;
+            (backend, output)
+        }
+    };
+    let (backend_name, kms_fence) = match &backend {
+        Backend::Gpu(gpu, _) => {
+            eprintln!("nova-renderer gles-gbm: {}", gpu.name);
+            ("gles-gbm", gpu.kms_fence)
+        }
+        Backend::Software(..) => {
+            eprintln!("nova-renderer pixman");
+            ("drm-software", false)
+        }
+    };
     let mut retired = None;
-    let mut renderer = PixmanRenderer::new()?;
-    let mut scene = crate::window_scene::WindowScene::default();
     let mut display = Display::<App>::new()?;
     let mut state = App::new(&display.handle(), output.size)?;
     smithay::wayland::cursor_shape::CursorShapeManagerState::new::<App>(&display.handle());
@@ -263,7 +442,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     println!("WAYLAND_DISPLAY={}", name.to_string_lossy());
     server::launch_client(name, &events)?;
     eprintln!(
-        "nova-linux DRM software fallback: {} {:?} {}x{}; one output",
+        "nova-linux DRM: {} {:?} {}x{}; one output",
         path.display(),
         connector.interface(),
         width,
@@ -271,12 +450,15 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     );
     let since = Instant::now();
     let mut pending = false;
+    let mut prepared = None::<PreparedFrame>;
     let mut callbacks: Vec<WlCallback> = Vec::new();
     while state.running {
         if pending || !device.is_active() {
             events.dispatch(None, &mut state)?;
         } else {
-            let timeout = if state.dirty || reprobe.get() {
+            let timeout = if prepared.is_some() {
+                Some(Duration::from_millis(1))
+            } else if state.dirty || reprobe.get() {
                 Some(std::time::Duration::ZERO)
             } else {
                 state
@@ -297,6 +479,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     device.pause();
                     state.leave_host();
                     pending = false;
+                    prepared = None;
                     if state.trace_frames {
                         eprintln!("nova-seat paused");
                     }
@@ -310,6 +493,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     state.dirty = true;
                     state.input_enabled = true;
                     if was_paused {
+                        output.ages = [0; 2];
                         output.tracker =
                             OutputDamageTracker::new(output.size, 1., Transform::Normal);
                         if let Some(previous) = previous_focus.take() {
@@ -350,11 +534,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         }
         let mut replacement = None;
-        if !pending && device.is_active() && reprobe.replace(false) {
+        if !pending && prepared.is_none() && device.is_active() && reprobe.replace(false) {
             match device.get_connector(connector.handle(), true) {
                 Ok(info) => {
                     if let Some(mode) = preferred_mode(&info).filter(|mode| *mode != output.mode) {
-                        match Scanout::new(&fd, mode) {
+                        match backend.allocate(&fd, mode) {
                             Ok(scanout) => replacement = Some(scanout),
                             Err(error) => eprintln!("nova-output mode allocation failed: {error}"),
                         }
@@ -371,94 +555,91 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             .is_some_and(|deadline| deadline <= Instant::now());
         if (state.dirty || motion_due || cursor_due || replacement.is_some())
             && !pending
+            && prepared.is_none()
             && device.is_active()
         {
             state.dirty = false;
             let changing_mode = replacement.is_some();
-            let previous_mode = output.mode;
             let frame = replacement.as_mut().unwrap_or(&mut output);
             state.sample_motion(frame.interval());
             state.space.refresh();
-            let mut elements =
-                crate::cursor::elements(&state, &mut renderer, &cursor, &mut cursor_theme)?;
-            let size = frame.size.to_logical(1);
-            elements.extend(
-                state
-                    .shelf
-                    .elements(&mut renderer, size)?
-                    .into_iter()
-                    .map(crate::cursor::NativeElement::from),
-            );
-            elements.extend(
-                scene
-                    .elements(&mut state, &mut renderer)
-                    .into_iter()
-                    .map(crate::cursor::NativeElement::from),
-            );
-            if let Some(wallpaper) = &state.wallpaper {
-                elements.push(wallpaper.element(&mut renderer, size)?.into());
-            }
-            let mut target = renderer.bind(&mut frame.image)?;
-            let result = frame.tracker.render_output(
-                &mut renderer,
-                &mut target,
-                1,
-                &elements,
-                Color32F::new(0.12, 0.13, 0.14, 1.),
-            )?;
-            let damaged = result.damage.is_some();
-            drop(target);
+            let (damaged, sync) = backend.compose(frame, &mut state, &cursor, &mut cursor_theme)?;
             for window in state.shell.toplevel_surfaces() {
                 callbacks.extend(protocol::take_frames(window.wl_surface()));
             }
             if damaged || surface.commit_pending() || changing_mode {
-                frame.buffers[frame.index].copy(&fd, &frame.image)?;
-                let submitted = if changing_mode {
-                    match surface.use_mode(frame.mode) {
-                        Ok(()) => match scanout(&surface, &frame.buffers[frame.index]) {
-                            Ok(()) => true,
-                            Err(error) => {
-                                surface.use_mode(previous_mode)?;
-                                eprintln!("nova-output mode commit failed: {error}");
-                                false
-                            }
-                        },
-                        Err(error) => {
-                            eprintln!("nova-output mode rejected: {error}");
-                            false
-                        }
-                    }
-                } else {
-                    scanout(&surface, &frame.buffers[frame.index])?;
-                    true
-                };
-                frame.index ^= usize::from(submitted);
-                pending = submitted;
-                if let Some(next) = replacement {
-                    if submitted {
-                        state.set_output_mode(next.mode.into());
-                        state.end_drag();
-                        state.refresh_pointer_focus(SERIAL_COUNTER.next_serial(), 0);
-                        eprintln!("nova-output mode {}x{}", next.size.w, next.size.h);
-                        // Keep the old framebuffer alive until this commit reaches scanout.
-                        let previous = std::mem::replace(&mut output, next);
-                        retired = Some(previous);
-                    } else {
-                        state.dirty = true;
-                    }
+                if let Storage::Software { buffers, image } = &frame.storage {
+                    buffers[frame.index].copy(&fd, image)?;
                 }
-                if state.trace_frames && submitted {
-                    eprintln!("nova-present drm-software");
-                }
+                prepared = Some(PreparedFrame {
+                    replacement,
+                    sync,
+                    started: Instant::now(),
+                });
             } else {
                 for callback in callbacks.drain(..) {
                     callback.done(since.elapsed().as_millis() as u32);
                 }
             }
         }
+        if let Some(frame) = prepared.as_ref() {
+            let fence = kms_fence.then(|| frame.sync.export()).flatten();
+            if fence.is_some() || frame.sync.is_reached() {
+                let PreparedFrame {
+                    mut replacement, ..
+                } = prepared.take().unwrap();
+                let previous_mode = output.mode;
+                let changing = replacement.is_some();
+                let frame = replacement.as_mut().unwrap_or(&mut output);
+                let submit = || {
+                    scanout(
+                        &surface,
+                        frame.handle(),
+                        fence.as_ref().map(AsFd::as_fd),
+                        false,
+                    )
+                };
+                let result = if changing {
+                    surface
+                        .use_mode(frame.mode)
+                        .map_err(Box::<dyn Error>::from)
+                        .and_then(|()| submit())
+                } else {
+                    submit()
+                };
+                match result {
+                    Ok(()) => {
+                        frame.submitted();
+                        pending = true;
+                        if let Some(next) = replacement {
+                            state.set_output_mode(next.mode.into());
+                            state.end_drag();
+                            state.refresh_pointer_focus(SERIAL_COUNTER.next_serial(), 0);
+                            eprintln!("nova-output mode {}x{}", next.size.w, next.size.h);
+                            // Keep the old framebuffer alive until this commit reaches scanout.
+                            retired = Some(std::mem::replace(&mut output, next));
+                        }
+                        if state.trace_frames {
+                            eprintln!("nova-present {backend_name}");
+                        }
+                    }
+                    Err(error) if changing => {
+                        if surface.pending_mode() != previous_mode {
+                            surface.use_mode(previous_mode)?;
+                        }
+                        eprintln!("nova-output mode commit failed: {error}");
+                        state.dirty = true;
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else if frame.started.elapsed() >= Duration::from_secs(1) {
+                return Err(invalid("GPU render fence timed out").into());
+            }
+        }
         display.flush_clients()?;
         if state.client_finished
-            && ((!pending && !state.dirty && !state.closing_windows) || !device.is_active())
+            && ((!pending && prepared.is_none() && !state.dirty && !state.closing_windows)
+                || !device.is_active())
         {
             break;
         }

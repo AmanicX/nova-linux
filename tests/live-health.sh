@@ -77,6 +77,9 @@ if [[ ${NOVA_EXPECT_DESKTOP:-} == 1 ]]; then
         pgrep -u nova -x galculator
         [[ $(grep -cx 'nova-window-mapped' "$session_log") -ge 2 ]]
     fi
+    if [[ ${NOVA_EXPECT_GPU:-} == 1 ]]; then
+        grep '^nova-renderer gles-gbm: ' "$session_log"
+    fi
     echo NOVA_TERMINAL_READY
     for attempt in {1..60}; do
         [[ -f /home/nova/nova-proof ]] && break

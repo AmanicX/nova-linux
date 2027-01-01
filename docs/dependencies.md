@@ -6,6 +6,7 @@ The workspace lock pins exact Rust versions. These selected native Linux depende
 |---|---|---|---|
 | Smithay | 0.7.0 | MIT | 1.80.1 |
 | drm | 0.14.1 | MIT | 1.66 |
+| gbm | 0.18.0 | MIT | Not declared |
 | input | 0.9.1 | MIT | 1.63 |
 | libseat | 0.2.4 | MIT | Not declared |
 | pixman | 0.2.1 | MIT | 1.65 |
@@ -16,7 +17,7 @@ The workspace lock pins exact Rust versions. These selected native Linux depende
 
 These are **crate** licenses, not blanket licenses for the linked Linux libraries, firmware, GRUB, fonts, terminal or complete image. Preserve dynamic library/source obligations and every installed package's notices. First-party compositor code adapting Smithay's minimal example retains its upstream MIT notice in `licenses/Smithay-MIT.txt`; the integrated image carries the nova-linux MIT license.
 
-Smithay default features remain disabled. Nested builds enable Winit, GLES, Wayland frontend and desktop primitives. `drm` additionally enables Smithay's DRM, udev, libinput, libseat and Pixman paths. Native VM bring-up intentionally uses the software path and does not yet request GBM/Vulkan.
+Smithay default features remain disabled. Nested builds enable Winit, GLES, Wayland frontend and desktop primitives. `drm` additionally enables Smithay's DRM, GBM, udev, libinput, libseat and Pixman paths. The native GPU backend renders into GBM buffers through EGL/GLES. It does not use Vulkan or expose client DMA-BUF import.
 
 The compositor event loop uses Smithay's calloop 0.14.5. Winit's client-side integration brings calloop 0.13.0 independently. Do not force an incompatible transitive upgrade solely to eliminate a duplicate: the two event-loop versions serve separate library APIs.
 

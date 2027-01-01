@@ -10,7 +10,7 @@ use smithay::{
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 Kind,
             },
-            pixman::{PixmanError, PixmanRenderer},
+            ImportAll, ImportMem, Renderer, Texture,
         },
     },
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
@@ -19,10 +19,10 @@ use smithay::{
 };
 
 render_elements! {
-    pub NativeElement<=PixmanRenderer>;
-    Surface=WaylandSurfaceRenderElement<PixmanRenderer>,
-    Window=crate::window_scene::WindowElement<PixmanRenderer>,
-    Memory=MemoryRenderBufferRenderElement<PixmanRenderer>,
+    pub NativeElement<R> where R: ImportAll + ImportMem, R::TextureId: Texture + 'static;
+    Surface=WaylandSurfaceRenderElement<R>,
+    Window=crate::window_scene::WindowElement<R>,
+    Memory=MemoryRenderBufferRenderElement<R>,
 }
 
 pub fn default_pointer() -> MemoryRenderBuffer {
@@ -48,12 +48,15 @@ pub fn default_pointer() -> MemoryRenderBuffer {
     )
 }
 
-pub fn elements(
+pub fn elements<R: Renderer + ImportMem + ImportAll>(
     app: &App,
-    renderer: &mut PixmanRenderer,
+    renderer: &mut R,
     fallback: &MemoryRenderBuffer,
     theme: &mut crate::cursor_theme::NamedCursors,
-) -> Result<Vec<NativeElement>, PixmanError> {
+) -> Result<Vec<NativeElement<R>>, R::Error>
+where
+    R::TextureId: Send + Clone + Texture + 'static,
+{
     let themed = theme.frame(&app.cursor_image, app.reduced_motion);
     match &app.cursor_image {
         CursorImageStatus::Hidden => Ok(Vec::new()),

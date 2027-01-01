@@ -404,6 +404,8 @@ with sp.Popen(command) as vm, socket.socket(socket.AF_UNIX) as qmp, socket.socke
 trace = (work / "serial.log").read_text(errors="replace").splitlines()
 if "NOVA_DRM_OK" not in trace:
     raise SystemExit(f"DRM check failed; see {work}/serial.log")
+if "nova-renderer pixman" not in trace:
+    raise SystemExit(f"Expected Pixman on the software test guest: {work}/serial.log")
 if args.cursor_archive and "nova-themed-cursor default" not in trace:
     raise SystemExit(f"The user-provided cursor was not loaded: {work}/serial.log")
 offsets = [int(line.split("=")[1]) for line in trace if line.startswith("nova-opening offset=")]
